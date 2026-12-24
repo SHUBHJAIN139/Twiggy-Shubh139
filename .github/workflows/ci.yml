@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, phase-2, phase-3]
+  pull_request:
+    branches: [main, phase-2, phase-3]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Fetch and SHA-256-verify official dataset
+        run: python -m scripts.fetch_dataset
+
+      - name: Lint with ruff
+        run: ruff check app tests scripts evals
+
+      - name: Type check with mypy
+        run: mypy app scripts evals
+
+      - name: Run pytest suite (JUnit XML)
+        run: pytest -v --junitxml=logs/junit.xml
+
+      - name: Live Streamable HTTP MCP smoke test
+        env:
+          DATABASE_PATH: data/ci_smoke.db
+          CLOCK_OVERRIDE_ISO: "2026-12-25T14:00:00Z"
+          LLM_PROVIDER: fake
+        run: |
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 >logs/ci_uvicorn.log 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8000/health
+          echo ""
+          python -m scripts.smoke_mcp http://127.0.0.1:8000
+
+      - name: Check tracked files for accidental secret patterns
+        run: |
+          ! git grep -nE '(sk-or-v1-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})' -- ':!.github/workflows/ci.yml'
+
+      - name: Upload test report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-test-report
+          path: logs/junit.xml
+          retention-days: 7
+          if-no-files-found: ignore

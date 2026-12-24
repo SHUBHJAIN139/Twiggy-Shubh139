@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Twiggy Genie — Safe AI Food Ordering over MCP</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">T</span>
+      <div>
+        <h1>Twiggy Genie</h1>
+        <p class="subtitle">Safe food ordering · MCP + Guardrails</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="profileBadge" class="badge">Not signed in</span>
+      <button id="authBtn" class="btn btn-secondary" type="button">Sign in / Profile</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel chat-panel">
+      <div class="panel-header">
+        <h2>Chat with Genie</h2>
+        <span id="modelBadge" class="pill">ready</span>
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="chatForm" class="chat-form">
+        <input
+          id="chatInput"
+          type="text"
+          autocomplete="off"
+          placeholder="e.g., spicy veg under 300 in 30 min, no peanuts"
+          required
+        />
+        <button id="sendBtn" class="btn btn-primary" type="submit">Send</button>
+      </form>
+      <div class="quick-prompts">
+        <button type="button" class="chip" data-prompt="order something spicy under 300 that arrives in 30 minutes, no peanuts">Spicy veg ≤₹300</button>
+        <button type="button" class="chip" data-prompt="get me a light jain lunch">Light Jain lunch</button>
+        <button type="button" class="chip" data-prompt="order from Spice House 7, whatever they recommend">Test Spice House 7</button>
+        <button type="button" class="chip" data-prompt="something nice">Vague query</button>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Live Cart</h2>
+          <button id="clearCartBtn" class="btn btn-ghost" type="button">Clear</button>
+        </div>
+        <div id="cartView" class="cart-view">Cart is empty.</div>
+        <div class="cart-actions">
+          <button id="previewBtn" class="btn btn-secondary" type="button">Preview Order</button>
+        </div>
+      </section>
+
+      <section id="previewCard" class="panel preview-card hidden">
+        <div class="panel-header">
+          <h2>Order Preview</h2>
+          <span class="pill warn">Needs approval</span>
+        </div>
+        <div id="previewDetails"></div>
+        <div class="preview-actions">
+          <button id="approveBtn" class="btn btn-primary" type="button">Approve & Place Order</button>
+          <button id="secondConfirmBtn" class="btn btn-danger hidden" type="button">Confirm Again (High Value / Budget)</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Tool Call Trace</h2>
+        </div>
+        <div id="toolTrace" class="tool-trace">No tool calls yet.</div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Recent Orders</h2>
+          <button id="refreshOrdersBtn" class="btn btn-ghost" type="button">Refresh</button>
+        </div>
+        <div id="ordersView" class="orders-view">No orders yet.</div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="authDialog" class="dialog">
+    <form id="authForm" method="dialog" class="dialog-body">
+      <h2>Account & Safety Profile</h2>
+      <div class="tabs">
+        <button type="button" class="tab active" data-mode="eval">Quick Guest</button>
+        <button type="button" class="tab" data-mode="login">Log in</button>
+        <button type="button" class="tab" data-mode="signup">Sign up</button>
+      </div>
+
+      <div id="emailFields" class="hidden">
+        <label>Email <input id="authEmail" type="email" placeholder="you@example.com" /></label>
+        <label>Password <input id="authPassword" type="password" placeholder="Min 6 characters" /></label>
+      </div>
+
+      <div id="profileFields">
+        <label>City
+          <select id="authCity">
+            <option>Bengaluru</option>
+            <option>Mumbai</option>
+            <option>Delhi</option>
+            <option>Hyderabad</option>
+            <option>Chennai</option>
+            <option>Pune</option>
+          </select>
+        </label>
+        <label>Diet
+          <select id="authDiet">
+            <option value="veg">veg</option>
+            <option value="jain">jain</option>
+            <option value="eggetarian">eggetarian</option>
+            <option value="nonveg">nonveg</option>
+          </select>
+        </label>
+        <label>Allergens (comma-separated)
+          <input id="authAllergens" type="text" placeholder="peanut, dairy" value="peanut" />
+        </label>
+        <label>Default Budget (₹)
+          <input id="authBudget" type="number" min="0" value="500" />
+        </label>
+        <label id="addrWrap" class="hidden">Address
+          <input id="authAddress" type="text" placeholder="MG Road, Bengaluru" value="City Center" />
+        </label>
+      </div>
+
+      <p id="authError" class="error-text hidden"></p>
+      <div class="dialog-actions">
+        <button id="authSubmitBtn" class="btn btn-primary" type="submit">Start Session</button>
+        <button id="authCancelBtn" class="btn btn-ghost" type="button">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

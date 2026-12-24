@@ -1,0 +1,29 @@
+# Render deployment blueprint (target uptime through 26 Jan 2027)
+# Auto-fetches and seeds SQLite on startup if ephemeral storage resets.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTO_FETCH_DATASET
+        value: "true"
+      - key: AUTO_SEED_ON_STARTUP
+        value: "true"
+      - key: DATABASE_PATH
+        value: /app/data/twiggy.db
+      - key: LLM_PROVIDER
+        value: openrouter
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: OPENROUTER_FALLBACK_MODEL
+        value: google/gemma-3-27b-it:free
+      - key: OPENROUTER_MAX_COST_USD
+        value: "0.0"
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false

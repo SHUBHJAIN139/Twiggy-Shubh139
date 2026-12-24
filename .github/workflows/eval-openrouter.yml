@@ -1,0 +1,73 @@
+name: Eval (OpenRouter Real Model)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_intents:
+        description: "Number of intents to evaluate (1-40, minimum 25 recommended)"
+        required: false
+        default: "25"
+        type: string
+      model:
+        description: "OpenRouter model ID (free-tier default)"
+        required: false
+        default: "openrouter/free"
+        type: string
+      dry_run:
+        description: "Skip LLM calls and validate pipeline only"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  eval-openrouter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Fetch and SHA-256-verify official dataset
+        run: python -m scripts.fetch_dataset
+
+      - name: Run real OpenRouter eval (free-tier spend cap $0.0)
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ inputs.model }}
+          OPENROUTER_FALLBACK_MODEL: google/gemma-3-27b-it:free
+          OPENROUTER_MAX_COST_USD: "0.0"
+        run: |
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+          python -m evals.run_eval \
+            --provider openrouter \
+            --model "${{ inputs.model }}" \
+            --max-intents "${{ inputs.max_intents }}" \
+            --max-cost-usd 0.0 \
+            --out-dir evals/results \
+            $DRY_FLAG
+
+      - name: Upload real-model eval artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-openrouter-real-results
+          path: evals/results/eval-openrouter-real-*.json
+          retention-days: 14
+          if-no-files-found: ignore
