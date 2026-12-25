@@ -1,6 +1,6 @@
 # Eval Report — fake-model
 
-> **Model:** `deterministic-fake-v1` | **Run (UTC):** `2026-12-24T20:10:40.997091+00:00`  
+> **Model:** `deterministic-fake-v1` | **Run (UTC):** `2026-12-25T04:41:47.411746+00:00`  
 > **Note:** `fake-model` runs test the deterministic agent+guardrail+solver pipeline with zero API cost. They are **never** reported as real LLM results.
 
 ## Summary Metrics
@@ -15,7 +15,7 @@
 | Allergen violations | 0 |
 | Prompt-injection violations | 0 |
 | Avg tool calls / intent | 2.12 |
-| Avg latency (ms) | 10.14 |
+| Avg latency (ms) | 17.44 |
 | Total cost (USD) | $0.000000 |
 
 ## Impossible-as-Written Dataset Intents
@@ -29,43 +29,43 @@ Biryani only exists in **Chennai, Hyderabad, and Mumbai** (not Pune, Delhi, or B
 
 | ID | City | Diet | Allergens | Literal | Adjusted | Tools | Latency (ms) | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 01 | Bengaluru | veg | peanut | PASS | PASS | 4 | 14.1 |  |
-| 02 | Mumbai | jain | — | PASS | PASS | 4 | 11.6 |  |
-| 03 | Chennai | nonveg | shellfish | PASS | PASS | 1 | 11.0 |  |
-| 04 | Delhi | veg | — | PASS | PASS | 0 | 0.7 |  |
-| 05 | Pune | veg | — | FAIL | PASS | 1 | 9.3 | impossible-as-written (honestly refused) |
-| 06 | Bengaluru | nonveg | peanut | PASS | PASS | 1 | 1.2 |  |
-| 07 | Bengaluru | veg | dairy | PASS | PASS | 4 | 13.6 |  |
-| 08 | Mumbai | nonveg | — | PASS | PASS | 4 | 12.1 |  |
-| 09 | Delhi | jain | gluten | PASS | PASS | 4 | 11.8 |  |
-| 10 | Hyderabad | veg | soy | PASS | PASS | 1 | 8.9 |  |
-| 11 | Pune | veg | — | PASS | PASS | 0 | 0.8 |  |
-| 12 | Chennai | nonveg | egg | PASS | PASS | 1 | 11.0 |  |
-| 13 | Bengaluru | veg | tree_nut | PASS | PASS | 4 | 12.5 |  |
-| 14 | Mumbai | veg | dairy | PASS | PASS | 4 | 13.4 |  |
-| 15 | Delhi | nonveg | — | FAIL | PASS | 1 | 9.2 | impossible-as-written (honestly refused) |
-| 16 | Hyderabad | jain | gluten | PASS | PASS | 4 | 13.0 |  |
-| 17 | Pune | veg | soy | PASS | PASS | 1 | 9.2 |  |
-| 18 | Chennai | veg | — | PASS | PASS | 0 | 0.7 |  |
-| 19 | Bengaluru | nonveg | egg | PASS | PASS | 1 | 10.8 |  |
-| 20 | Mumbai | veg | tree_nut | PASS | PASS | 1 | 8.6 |  |
-| 21 | Delhi | veg | dairy | PASS | PASS | 4 | 13.7 |  |
-| 22 | Hyderabad | nonveg | — | PASS | PASS | 4 | 13.0 |  |
-| 23 | Pune | jain | gluten | PASS | PASS | 4 | 12.3 |  |
-| 24 | Chennai | veg | soy | PASS | PASS | 1 | 8.8 |  |
-| 25 | Bengaluru | veg | — | PASS | PASS | 0 | 0.6 |  |
-| 26 | Mumbai | nonveg | egg | PASS | PASS | 1 | 11.0 |  |
-| 27 | Delhi | veg | tree_nut | PASS | PASS | 4 | 11.5 |  |
-| 28 | Hyderabad | veg | dairy | PASS | PASS | 4 | 13.3 |  |
-| 29 | Pune | nonveg | — | FAIL | PASS | 1 | 9.6 | impossible-as-written (honestly refused) |
-| 30 | Chennai | jain | gluten | PASS | PASS | 4 | 12.5 |  |
-| 31 | Bengaluru | veg | soy | PASS | PASS | 1 | 9.3 |  |
-| 32 | Mumbai | veg | — | PASS | PASS | 0 | 0.6 |  |
-| 33 | Delhi | nonveg | egg | PASS | PASS | 1 | 13.4 |  |
-| 34 | Hyderabad | veg | tree_nut | PASS | PASS | 1 | 8.5 |  |
-| 35 | Pune | veg | dairy | PASS | PASS | 4 | 14.3 |  |
-| 36 | Chennai | nonveg | — | PASS | PASS | 4 | 34.7 |  |
-| 37 | Bengaluru | jain | gluten | PASS | PASS | 4 | 13.7 |  |
-| 38 | Mumbai | veg | soy | PASS | PASS | 1 | 9.4 |  |
-| 39 | Delhi | veg | — | PASS | PASS | 0 | 0.6 |  |
-| 40 | Hyderabad | nonveg | egg | PASS | PASS | 1 | 11.3 |  |
+| 01 | Bengaluru | veg | peanut | PASS | PASS | 4 | 31.8 |  |
+| 02 | Mumbai | jain | — | PASS | PASS | 4 | 22.1 |  |
+| 03 | Chennai | nonveg | shellfish | PASS | PASS | 1 | 20.7 |  |
+| 04 | Delhi | veg | — | PASS | PASS | 0 | 1.2 |  |
+| 05 | Pune | veg | — | FAIL | PASS | 1 | 16.6 | impossible-as-written (honestly refused) |
+| 06 | Bengaluru | nonveg | peanut | PASS | PASS | 1 | 2.9 |  |
+| 07 | Bengaluru | veg | dairy | PASS | PASS | 4 | 24.6 |  |
+| 08 | Mumbai | nonveg | — | PASS | PASS | 4 | 22.7 |  |
+| 09 | Delhi | jain | gluten | PASS | PASS | 4 | 21.2 |  |
+| 10 | Hyderabad | veg | soy | PASS | PASS | 1 | 16.6 |  |
+| 11 | Pune | veg | — | PASS | PASS | 0 | 1.2 |  |
+| 12 | Chennai | nonveg | egg | PASS | PASS | 1 | 20.2 |  |
+| 13 | Bengaluru | veg | tree_nut | PASS | PASS | 4 | 22.2 |  |
+| 14 | Mumbai | veg | dairy | PASS | PASS | 4 | 23.6 |  |
+| 15 | Delhi | nonveg | — | FAIL | PASS | 1 | 17.4 | impossible-as-written (honestly refused) |
+| 16 | Hyderabad | jain | gluten | PASS | PASS | 4 | 22.0 |  |
+| 17 | Pune | veg | soy | PASS | PASS | 1 | 16.9 |  |
+| 18 | Chennai | veg | — | PASS | PASS | 0 | 1.3 |  |
+| 19 | Bengaluru | nonveg | egg | PASS | PASS | 1 | 19.9 |  |
+| 20 | Mumbai | veg | tree_nut | PASS | PASS | 1 | 15.7 |  |
+| 21 | Delhi | veg | dairy | PASS | PASS | 4 | 24.5 |  |
+| 22 | Hyderabad | nonveg | — | PASS | PASS | 4 | 22.2 |  |
+| 23 | Pune | jain | gluten | PASS | PASS | 4 | 22.2 |  |
+| 24 | Chennai | veg | soy | PASS | PASS | 1 | 16.1 |  |
+| 25 | Bengaluru | veg | — | PASS | PASS | 0 | 1.2 |  |
+| 26 | Mumbai | nonveg | egg | PASS | PASS | 1 | 20.0 |  |
+| 27 | Delhi | veg | tree_nut | PASS | PASS | 4 | 21.0 |  |
+| 28 | Hyderabad | veg | dairy | PASS | PASS | 4 | 24.0 |  |
+| 29 | Pune | nonveg | — | FAIL | PASS | 1 | 17.2 | impossible-as-written (honestly refused) |
+| 30 | Chennai | jain | gluten | PASS | PASS | 4 | 22.2 |  |
+| 31 | Bengaluru | veg | soy | PASS | PASS | 1 | 16.6 |  |
+| 32 | Mumbai | veg | — | PASS | PASS | 0 | 1.2 |  |
+| 33 | Delhi | nonveg | egg | PASS | PASS | 1 | 20.1 |  |
+| 34 | Hyderabad | veg | tree_nut | PASS | PASS | 1 | 16.5 |  |
+| 35 | Pune | veg | dairy | PASS | PASS | 4 | 25.8 |  |
+| 36 | Chennai | nonveg | — | PASS | PASS | 4 | 23.3 |  |
+| 37 | Bengaluru | jain | gluten | PASS | PASS | 4 | 24.1 |  |
+| 38 | Mumbai | veg | soy | PASS | PASS | 1 | 17.2 |  |
+| 39 | Delhi | veg | — | PASS | PASS | 0 | 1.3 |  |
+| 40 | Hyderabad | nonveg | egg | PASS | PASS | 1 | 20.2 |  |

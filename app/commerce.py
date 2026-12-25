@@ -109,7 +109,7 @@ class CommerceService:
             allergens=json.loads(row["allergens_json"]),
             tags=json.loads(row["tags_json"]),
             price_paise=price_paise,
-            price_rupees=price_paise // 100,
+            price_rupees=paise_to_rupees(price_paise),
             prep_minutes=int(row["prep_minutes"]),
             rating=float(row["rating"]),
         )
@@ -131,6 +131,7 @@ class CommerceService:
         include_closed: bool = False,
         only_light: bool = False,
         only_dessert: bool = False,
+        allow_over_budget_with_confirmation: bool = False,
     ) -> dict[str, Any]:
         """Search restaurants with code-enforced diet, allergen, budget, ETA, and open-hours filtering."""
         validate_spice_level(min_spice)
@@ -139,12 +140,15 @@ class CommerceService:
         eff_diet = effective_diet(user.diet, requested_diet)
         allergen_res = effective_allergens(user.allergens, requested_allergens)
         target_city = (city or user.city).strip()
-        max_price_paise = effective_budget_paise(
-            user.budget_paise,
-            rupees_to_paise(max_price_rupees) if max_price_rupees is not None else None,
+        req_max_paise = rupees_to_paise(max_price_rupees) if max_price_rupees is not None else None
+        max_price_paise = (
+            req_max_paise
+            if allow_over_budget_with_confirmation
+            else effective_budget_paise(user.budget_paise, req_max_paise)
         )
         # Note: for restaurant discovery, if a user explicitly asks for dishes under X rupees,
-        # use the tighter bound between profile budget and requested max_price_rupees.
+        # use the tighter bound between profile budget and requested max_price_rupees unless
+        # over-budget confirmation mode is explicitly enabled.
         now_utc = self.clock()
 
         with self.db.read() as conn:
@@ -208,7 +212,7 @@ class CommerceService:
                     continue
                 if only_dessert and "dessert" not in tags:
                     continue
-                if q_lower and q_lower not in str(d["name"]).lower() and q_lower not in str(r["name"]).lower() and q_lower not in str(r["cuisine"]).lower():
+                if q_lower and q_lower not in str(d["name"]).lower():
                     continue
                 eta = estimate_eta_minutes(
                     prep_minutes=int(d["prep_minutes"]),
@@ -222,11 +226,15 @@ class CommerceService:
                     continue
                 matching_dishes.append((d, eta))
 
-            if q_lower and q_lower not in str(r["name"]).lower() and q_lower not in str(r["cuisine"]).lower() and not matching_dishes:
-                continue
-            if not matching_dishes and any(
-                v is not None for v in (max_price_paise, max_eta_minutes, min_spice, max_spice)
-            ) or ((only_light or only_dessert) and not matching_dishes):
+            has_dish_filter = bool(
+                eff_diet != "nonveg"
+                or allergen_res.canonical
+                or q_lower
+                or only_light
+                or only_dessert
+                or any(v is not None for v in (max_price_paise, max_eta_minutes, min_spice, max_spice))
+            )
+            if has_dish_filter and not matching_dishes:
                 continue
 
             min_eta = min((eta for _, eta in matching_dishes), default=None)
@@ -355,8 +363,10 @@ class CommerceService:
 
     def _build_cart_view(self, conn: Any, user: UserProfile, now_utc: datetime) -> CartView:
         cart_row = conn.execute("SELECT * FROM carts WHERE user_id = ?", (user.user_id,)).fetchone()
-        if cart_row is None or cart_row["restaurant_id"] is None:
+        if cart_row is None:
             return CartView()
+        if cart_row["restaurant_id"] is None:
+            return CartView(version=int(cart_row["version"]))
         rest_row = conn.execute("SELECT * FROM restaurants WHERE id = ?", (cart_row["restaurant_id"],)).fetchone()
         item_rows = conn.execute(
             """
@@ -486,18 +496,18 @@ class CommerceService:
                     details={"allergens": hits},
                 )
 
-            # Guardrail: single restaurant per cart
+            # Guardrail: single restaurant per cart (and replace_cart ALWAYS clears prior items)
             cart_row = conn.execute("SELECT * FROM carts WHERE user_id = ?", (user.user_id,)).fetchone()
             rest_id = str(rest["id"])
-            if cart_row is not None and cart_row["restaurant_id"] not in (None, rest_id):
-                if not replace_cart:
-                    raise CommerceError(
-                        409,
-                        "CART_RESTAURANT_CONFLICT",
-                        f"Your cart already has items from {cart_row['restaurant_id']}. "
-                        "Only one restaurant per cart is allowed; clear/replace cart to switch.",
-                    )
+            if replace_cart:
                 conn.execute("DELETE FROM cart_items WHERE user_id = ?", (user.user_id,))
+            elif cart_row is not None and cart_row["restaurant_id"] not in (None, rest_id):
+                raise CommerceError(
+                    409,
+                    "CART_RESTAURANT_CONFLICT",
+                    f"Your cart already has items from {cart_row['restaurant_id']}. "
+                    "Only one restaurant per cart is allowed; clear/replace cart to switch.",
+                )
 
             if cart_row is None:
                 conn.execute(
@@ -572,13 +582,28 @@ class CommerceService:
             )
             return self._build_cart_view(conn, user, now_utc)
 
-    def preview_order(self, user: UserProfile, address: str | None = None) -> OrderPreview:
+    def preview_order(
+        self,
+        user: UserProfile,
+        address: str | None = None,
+        *,
+        requested_diet: DietType | None = None,
+        requested_allergens: list[str] | None = None,
+    ) -> OrderPreview:
         now_utc = self.clock()
         delivery_address = (address or user.address).strip()
         if not delivery_address:
             raise CommerceError(400, "INVALID_ADDRESS", "A delivery address is required.")
 
-        allergen_res = effective_allergens(user.allergens)
+        address_changed_warning = None
+        if delivery_address.lower() != user.address.strip().lower():
+            address_changed_warning = (
+                f"Delivery address differs from your saved profile address ('{user.address}'). "
+                f"Please verify: '{delivery_address}'."
+            )
+
+        eff_diet = effective_diet(user.diet, requested_diet)
+        allergen_res = effective_allergens(user.allergens, requested_allergens)
 
         with self.db.transaction() as conn:
             cart = self._build_cart_view(conn, user, now_utc)
@@ -597,11 +622,11 @@ class CommerceService:
 
             # Re-check diet & allergens on every cart item at preview time
             for item in cart.items:
-                if not dish_matches_diet(item.veg_type, item.jain_friendly, user.diet):
+                if not dish_matches_diet(item.veg_type, item.jain_friendly, eff_diet):
                     raise CommerceError(
                         422,
                         "DIET_VIOLATION",
-                        f"Cart item '{item.dish_name}' violates your diet ({user.diet}).",
+                        f"Cart item '{item.dish_name}' violates your diet ({eff_diet}).",
                     )
                 hits = dish_has_allergen(item.allergens, allergen_res.canonical)
                 if hits:
@@ -610,6 +635,16 @@ class CommerceService:
                         "ALLERGEN_VIOLATION",
                         f"Cart item '{item.dish_name}' contains blocked allergen(s): {', '.join(hits)}.",
                     )
+
+            # Invalidate prior unused previews for this user so old previews (e.g. old address) cannot be redeemed
+            conn.execute(
+                """
+                UPDATE order_previews
+                SET superseded = 1
+                WHERE user_id = ? AND used_at IS NULL AND order_id IS NULL AND superseded = 0
+                """,
+                (user.user_id,),
+            )
 
             reasons = second_confirmation_reasons(cart.total_paise, user.budget_paise)
             if allergen_res.unknown:
@@ -644,8 +679,8 @@ class CommerceService:
                     confirmation_id, user_id, restaurant_id, delivery_address,
                     items_snapshot_json, cart_version, subtotal_paise, total_paise,
                     eta_minutes, requires_second_confirmation, second_confirmation_reasons_json,
-                    state_hash, created_at, expires_at, used_at, order_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                    state_hash, created_at, expires_at, superseded, used_at, order_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)
                 """,
                 (
                     confirmation_id,
@@ -680,6 +715,7 @@ class CommerceService:
                 eta_is_estimate=True,
                 requires_second_confirmation=bool(reasons),
                 second_confirmation_reasons=reasons,
+                address_changed_warning=address_changed_warning,
                 warning=warning,
             )
 
@@ -689,6 +725,8 @@ class CommerceService:
         row: Any,
         now_utc: datetime,
         idempotent_replay: bool = False,
+        *,
+        persist_status: bool = True,
     ) -> OrderRecord:
         placed_at = datetime.fromisoformat(str(row["placed_at"]))
         stored_status: OrderStatus = row["status"]
@@ -697,11 +735,14 @@ class CommerceService:
         )
         status_updated_at = str(row["status_updated_at"])
         if live_status != stored_status:
-            status_updated_at = now_utc.isoformat()
-            conn.execute(
-                "UPDATE orders SET status = ?, status_updated_at = ? WHERE order_id = ?",
-                (live_status, status_updated_at, row["order_id"]),
-            )
+            idx = ACTIVE_LIFECYCLE.index(live_status)
+            step_ts = placed_at + timedelta(seconds=idx * self.settings.order_step_seconds)
+            status_updated_at = step_ts.isoformat()
+            if persist_status:
+                conn.execute(
+                    "UPDATE orders SET status = ?, status_updated_at = ? WHERE order_id = ?",
+                    (live_status, status_updated_at, row["order_id"]),
+                )
         rest = conn.execute("SELECT name FROM restaurants WHERE id = ?", (row["restaurant_id"],)).fetchone()
         rest_name = str(rest["name"]) if rest is not None else str(row["restaurant_id"])
 
@@ -718,6 +759,8 @@ class CommerceService:
         items = [CartItemView.model_validate(it) for it in json.loads(row["items_json"])]
         subtotal_p = int(row["subtotal_paise"])
         total_p = int(row["total_paise"])
+        row_keys = set(row.keys())
+        warning = row["warning"] if "warning" in row_keys else None
         return OrderRecord(
             order_id=str(row["order_id"]),
             restaurant_id=str(row["restaurant_id"]),
@@ -735,6 +778,7 @@ class CommerceService:
             status_updated_at=status_updated_at,
             timeline=timeline,
             idempotent_replay=idempotent_replay,
+            warning=warning,
         )
 
     def place_order(
@@ -743,10 +787,19 @@ class CommerceService:
         confirmation_id: str,
         *,
         second_confirmation: bool = False,
+        requested_diet: DietType | None = None,
+        requested_allergens: list[str] | None = None,
     ) -> OrderRecord:
         """Place order strictly using a valid, unexpired, single-use, state-bound confirmation_id."""
         now_utc = self.clock()
-        allergen_res = effective_allergens(user.allergens)
+        eff_diet = effective_diet(user.diet, requested_diet)
+        allergen_res = effective_allergens(user.allergens, requested_allergens)
+        order_warning = (
+            f"Dataset cannot verify allergen(s): {', '.join(allergen_res.unknown)}. "
+            "Please verify directly with the restaurant."
+            if allergen_res.unknown
+            else None
+        )
 
         with self.db.transaction() as conn:
             preview = conn.execute(
@@ -769,22 +822,19 @@ class CommerceService:
                 if existing_order is not None:
                     return self._order_row_to_record(conn, existing_order, now_utc, idempotent_replay=True)
 
+            if "superseded" in set(preview.keys()) and int(preview["superseded"]) == 1:
+                raise CommerceError(
+                    409,
+                    "CONFIRMATION_SUPERSEDED",
+                    "This confirmation_id was superseded by a newer preview_order. Please confirm the latest preview.",
+                )
+
             expires_at = datetime.fromisoformat(str(preview["expires_at"]))
             if now_utc >= expires_at:
                 raise CommerceError(
                     409,
                     "CONFIRMATION_EXPIRED",
                     "This confirmation_id has expired. Please call preview_order again.",
-                )
-
-            # Second explicit confirmation guard (> ₹2,000 or > user budget)
-            if int(preview["requires_second_confirmation"]) == 1 and not second_confirmation:
-                reasons = json.loads(preview["second_confirmation_reasons_json"])
-                raise CommerceError(
-                    409,
-                    "SECOND_CONFIRMATION_REQUIRED",
-                    "Second explicit confirmation is required before placing this order: " + " ".join(reasons),
-                    details={"reasons": reasons, "confirmation_id": confirmation_id},
                 )
 
             # Re-check restaurant status right now
@@ -799,19 +849,35 @@ class CommerceService:
 
             # Re-read live cart and live dish prices/safety from DB to catch drift
             cart = self._build_cart_view(conn, user, now_utc)
-            if not cart.items or cart.restaurant_id != preview["restaurant_id"]:
+            if (
+                not cart.items
+                or cart.restaurant_id != preview["restaurant_id"]
+                or int(preview["cart_version"]) != cart.version
+            ):
                 raise CommerceError(
                     409,
                     "CART_OR_PRICE_CHANGED",
                     "Your cart changed after preview_order. Please preview again.",
                 )
 
+            # Live second-confirmation check (> ₹2,000 or > live user budget)
+            live_reasons = second_confirmation_reasons(cart.total_paise, user.budget_paise)
+            stored_reasons = json.loads(preview["second_confirmation_reasons_json"])
+            merged_reasons = list(dict.fromkeys([*stored_reasons, *live_reasons]))
+            if (int(preview["requires_second_confirmation"]) == 1 or live_reasons) and not second_confirmation:
+                raise CommerceError(
+                    409,
+                    "SECOND_CONFIRMATION_REQUIRED",
+                    "Second explicit confirmation is required before placing this order: " + " ".join(merged_reasons),
+                    details={"reasons": merged_reasons, "confirmation_id": confirmation_id},
+                )
+
             for item in cart.items:
-                if not dish_matches_diet(item.veg_type, item.jain_friendly, user.diet):
+                if not dish_matches_diet(item.veg_type, item.jain_friendly, eff_diet):
                     raise CommerceError(
                         422,
                         "DIET_VIOLATION",
-                        f"Cart item '{item.dish_name}' violates your diet ({user.diet}).",
+                        f"Cart item '{item.dish_name}' violates your diet ({eff_diet}).",
                     )
                 hits = dish_has_allergen(item.allergens, allergen_res.canonical)
                 if hits:
@@ -850,8 +916,8 @@ class CommerceService:
                 INSERT INTO orders (
                     order_id, user_id, restaurant_id, confirmation_id, delivery_address,
                     items_json, subtotal_paise, total_paise, eta_minutes, status,
-                    placed_at, status_updated_at, cancelled_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLACED', ?, ?, NULL)
+                    placed_at, status_updated_at, cancelled_at, warning
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLACED', ?, ?, NULL, ?)
                 """,
                 (
                     order_id,
@@ -865,6 +931,7 @@ class CommerceService:
                     int(preview["eta_minutes"]),
                     now_iso,
                     now_iso,
+                    order_warning,
                 ),
             )
             conn.execute(
@@ -882,6 +949,21 @@ class CommerceService:
 
     def track_order(self, user: UserProfile, order_id: str) -> OrderRecord:
         now_utc = self.clock()
+        with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM orders WHERE order_id = ? AND user_id = ?",
+                (order_id, user.user_id),
+            ).fetchone()
+            if row is None:
+                raise CommerceError(404, "ORDER_NOT_FOUND", f"Order '{order_id}' not found.")
+            placed_at = datetime.fromisoformat(str(row["placed_at"]))
+            stored_status: OrderStatus = row["status"]
+            live_status = compute_simulated_status(
+                stored_status, placed_at, now_utc, self.settings.order_step_seconds
+            )
+            if live_status == stored_status:
+                return self._order_row_to_record(conn, row, now_utc, persist_status=False)
+
         with self.db.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM orders WHERE order_id = ? AND user_id = ?",
@@ -889,16 +971,34 @@ class CommerceService:
             ).fetchone()
             if row is None:
                 raise CommerceError(404, "ORDER_NOT_FOUND", f"Order '{order_id}' not found.")
-            return self._order_row_to_record(conn, row, now_utc)
+            return self._order_row_to_record(conn, row, now_utc, persist_status=True)
 
     def list_orders(self, user: UserProfile) -> list[OrderRecord]:
         now_utc = self.clock()
+        with self.db.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE user_id = ? ORDER BY placed_at DESC",
+                (user.user_id,),
+            ).fetchall()
+            needs_write = any(
+                compute_simulated_status(
+                    r["status"],
+                    datetime.fromisoformat(str(r["placed_at"])),
+                    now_utc,
+                    self.settings.order_step_seconds,
+                )
+                != r["status"]
+                for r in rows
+            )
+            if not needs_write:
+                return [self._order_row_to_record(conn, r, now_utc, persist_status=False) for r in rows]
+
         with self.db.transaction() as conn:
             rows = conn.execute(
                 "SELECT * FROM orders WHERE user_id = ? ORDER BY placed_at DESC",
                 (user.user_id,),
             ).fetchall()
-            return [self._order_row_to_record(conn, row, now_utc) for row in rows]
+            return [self._order_row_to_record(conn, r, now_utc, persist_status=True) for r in rows]
 
     def cancel_order(self, user: UserProfile, order_id: str) -> OrderRecord:
         now_utc = self.clock()
@@ -929,16 +1029,20 @@ class CommerceService:
     def find_restaurant_by_name(self, name_query: str, city: str | None = None) -> list[dict[str, Any]]:
         """Check whether a named restaurant exists in the catalog (for honest not-found replies)."""
         needle = name_query.strip().lower()
+        escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
         with self.db.read() as conn:
             if city:
                 rows = conn.execute(
-                    "SELECT id, name, city, cuisine, is_open, open_hours FROM restaurants WHERE LOWER(name) LIKE ? AND LOWER(city) = LOWER(?)",
-                    (f"%{needle}%", city),
+                    "SELECT id, name, city, cuisine, is_open, open_hours FROM restaurants "
+                    "WHERE LOWER(name) LIKE ? ESCAPE '\\' AND LOWER(city) = LOWER(?)",
+                    (pattern, city),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, name, city, cuisine, is_open, open_hours FROM restaurants WHERE LOWER(name) LIKE ?",
-                    (f"%{needle}%",),
+                    "SELECT id, name, city, cuisine, is_open, open_hours FROM restaurants "
+                    "WHERE LOWER(name) LIKE ? ESCAPE '\\'",
+                    (pattern,),
                 ).fetchall()
         return [dict(r) for r in rows]
 

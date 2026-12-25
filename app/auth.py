@@ -5,14 +5,18 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
+import sqlite3
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 
 from app.config import ClockFn, Settings, utc_now
 from app.db import Database
-from app.guardrails import normalize_allergens, rupees_to_paise
+from app.guardrails import DIET_RANK, normalize_allergens, rupees_to_paise
 from app.models import (
+    EMAIL_RE,
     AuthResponse,
     EvalTokenRequest,
     LoginRequest,
@@ -20,6 +24,8 @@ from app.models import (
     SignupRequest,
     UserProfile,
 )
+
+BEARER_RE = re.compile(r"^(?i:bearer) ([^\s]+)$")
 
 
 class AuthError(Exception):
@@ -72,22 +78,25 @@ class AuthService:
         self.settings = settings
         self.clock = clock
 
-    def _issue_token(self, user_id: str, now: datetime) -> str:
+    def _issue_token_in_conn(self, conn: Any, user_id: str, now: datetime) -> str:
         raw_token = f"twg_{secrets.token_urlsafe(32)}"
         expires_at = (now + timedelta(seconds=self.settings.token_ttl_seconds)).isoformat()
-        with self.db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO auth_tokens (token_hash, user_id, created_at, expires_at, revoked)
-                VALUES (?, ?, ?, ?, 0)
-                """,
-                (hash_token(raw_token), user_id, now.isoformat(), expires_at),
-            )
+        conn.execute(
+            """
+            INSERT INTO auth_tokens (token_hash, user_id, created_at, expires_at, revoked)
+            VALUES (?, ?, ?, ?, 0)
+            """,
+            (hash_token(raw_token), user_id, now.isoformat(), expires_at),
+        )
         return raw_token
+
+    def _issue_token(self, user_id: str, now: datetime) -> str:
+        with self.db.transaction() as conn:
+            return self._issue_token_in_conn(conn, user_id, now)
 
     def signup(self, req: SignupRequest) -> AuthResponse:
         email = req.email.strip().lower()
-        if "@" not in email or "." not in email.split("@")[-1]:
+        if not EMAIL_RE.fullmatch(email):
             raise AuthError(400, "INVALID_EMAIL", "Please provide a valid email address.")
         parsed = normalize_allergens(req.allergens)
         stored_allergens = sorted(set(parsed.canonical) | set(parsed.unknown))
@@ -118,14 +127,12 @@ class AuthService:
                         now.isoformat(),
                     ),
                 )
-        except Exception as exc:
-            if "UNIQUE" in str(exc).upper():
-                raise AuthError(409, "EMAIL_EXISTS", "An account with this email already exists.") from exc
-            raise
+                token = self._issue_token_in_conn(conn, user_id, now)
+                row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise AuthError(409, "EMAIL_EXISTS", "An account with this email already exists.") from exc
 
-        token = self._issue_token(user_id, now)
-        user = self.get_user(user_id)
-        return AuthResponse(token=token, user=user)
+        return AuthResponse(token=token, user=_row_to_profile(row))
 
     def login(self, req: LoginRequest) -> AuthResponse:
         email = req.email.strip().lower()
@@ -162,15 +169,18 @@ class AuthService:
                     now.isoformat(),
                 ),
             )
-        return self._issue_token(user_id, now)
+            return self._issue_token_in_conn(conn, user_id, now)
 
-    def authenticate_bearer(self, authorization_header: str | None) -> UserProfile:
+    def extract_bearer_token(self, authorization_header: str | None) -> str:
         if not authorization_header:
             raise AuthError(401, "MISSING_TOKEN", "Authorization Bearer token is required.")
-        parts = authorization_header.strip().split(" ", 1)
-        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        match = BEARER_RE.fullmatch(authorization_header)
+        if match is None:
             raise AuthError(401, "INVALID_AUTH_HEADER", "Use Authorization: Bearer <token>.")
-        return self.authenticate_raw_token(parts[1].strip())
+        return match.group(1)
+
+    def authenticate_bearer(self, authorization_header: str | None) -> UserProfile:
+        return self.authenticate_raw_token(self.extract_bearer_token(authorization_header))
 
     def authenticate_raw_token(self, raw_token: str) -> UserProfile:
         t_hash = hash_token(raw_token)
@@ -200,24 +210,80 @@ class AuthService:
         return _row_to_profile(row)
 
     def update_profile(self, user_id: str, req: ProfileUpdateRequest) -> UserProfile:
-        current = self.get_user(user_id)
-        display_name = req.display_name.strip() if req.display_name is not None else current.display_name
-        address = req.address.strip() if req.address is not None else current.address
-        city = req.city.strip() if req.city is not None else current.city
-        lat = req.lat if req.lat is not None else current.lat
-        lng = req.lng if req.lng is not None else current.lng
-        diet = req.diet if req.diet is not None else current.diet
-        if req.allergens is not None:
-            parsed = normalize_allergens(req.allergens)
-            allergens = sorted(set(parsed.canonical) | set(parsed.unknown))
-        else:
-            allergens = current.allergens
-        budget_paise = (
-            rupees_to_paise(req.budget_rupees)
-            if req.budget_rupees is not None
-            else current.budget_paise
-        )
+        fields_set = req.model_fields_set
         with self.db.transaction() as conn:
+            row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            if row is None:
+                raise AuthError(404, "USER_NOT_FOUND", "User not found.")
+            current = _row_to_profile(row)
+            is_eval = int(row["is_eval"]) == 1
+
+            display_name = (
+                req.display_name.strip()
+                if "display_name" in fields_set and req.display_name is not None
+                else current.display_name
+            )
+            address = (
+                req.address.strip()
+                if "address" in fields_set and req.address is not None
+                else current.address
+            )
+            city = (
+                req.city.strip()
+                if "city" in fields_set and req.city is not None
+                else current.city
+            )
+            lat = req.lat if "lat" in fields_set else current.lat
+            lng = req.lng if "lng" in fields_set else current.lng
+
+            diet = (
+                req.diet
+                if "diet" in fields_set and req.diet is not None
+                else current.diet
+            )
+            if "allergens" in fields_set:
+                if req.allergens is None:
+                    allergens = []
+                else:
+                    parsed = normalize_allergens(req.allergens)
+                    allergens = sorted(set(parsed.canonical) | set(parsed.unknown))
+            else:
+                allergens = current.allergens
+
+            if "budget_rupees" in fields_set:
+                budget_paise = (
+                    rupees_to_paise(req.budget_rupees)
+                    if req.budget_rupees is not None
+                    else None
+                )
+            else:
+                budget_paise = current.budget_paise
+
+            # Eval profile lock: cannot loosen diet, allergens, or budget_rupees
+            if is_eval:
+                if DIET_RANK[diet] < DIET_RANK[current.diet]:
+                    raise AuthError(
+                        403,
+                        "PROFILE_LOCKED",
+                        f"Eval profiles cannot loosen diet from '{current.diet}' to '{diet}'.",
+                    )
+                cur_parsed = normalize_allergens(current.allergens)
+                cur_set = set(cur_parsed.canonical) | set(cur_parsed.unknown)
+                if not cur_set.issubset(set(allergens)):
+                    raise AuthError(
+                        403,
+                        "PROFILE_LOCKED",
+                        "Eval profiles cannot remove allergens from their profile.",
+                    )
+                if current.budget_paise is not None and (
+                    budget_paise is None or budget_paise > current.budget_paise
+                ):
+                    raise AuthError(
+                        403,
+                        "PROFILE_LOCKED",
+                        "Eval profiles cannot raise or clear their budget limit.",
+                    )
+
             conn.execute(
                 """
                 UPDATE users
@@ -237,7 +303,8 @@ class AuthService:
                     user_id,
                 ),
             )
-        return self.get_user(user_id)
+            updated = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        return _row_to_profile(updated)
 
     def revoke_token(self, raw_token: str) -> None:
         with self.db.transaction() as conn:

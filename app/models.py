@@ -2,9 +2,47 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+
+EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+
+def _reject_bool_int(v: Any) -> Any:
+    if isinstance(v, bool):
+        raise ValueError("Boolean is not allowed for integer fields.")
+    return v
+
+
+def _reject_bool_float(v: Any) -> Any:
+    if isinstance(v, bool):
+        raise ValueError("Boolean is not allowed for numeric fields.")
+    return v
+
+
+def _validate_non_blank(v: str | None, field_name: str) -> str | None:
+    if v is None:
+        return None
+    s = v.strip()
+    if not s:
+        raise ValueError(f"{field_name} must not be blank.")
+    return s
+
+
+def _validate_email_str(v: str) -> str:
+    s = v.strip().lower()
+    if not s or any(ch.isspace() for ch in s) or not EMAIL_RE.fullmatch(s):
+        raise ValueError("Please provide a valid email address.")
+    return s
+
+
+SafeInt = Annotated[int, BeforeValidator(_reject_bool_int)]
+SafeFloat = Annotated[float, BeforeValidator(_reject_bool_float)]
 
 DietType = Literal["veg", "jain", "eggetarian", "nonveg"]
 VegType = Literal["veg", "egg", "nonveg"]
@@ -49,7 +87,14 @@ class EvalTokenRequest(BaseModel):
     diet: DietType = "nonveg"
     allergens: list[str] = Field(default_factory=list)
     city: str = "Bengaluru"
-    budget: int | None = Field(default=None, ge=0, description="Budget in whole rupees")
+    budget: SafeInt | None = Field(default=None, ge=0, description="Budget in whole rupees")
+
+    @field_validator("city")
+    @classmethod
+    def check_city(cls, v: str) -> str:
+        s = _validate_non_blank(v, "city")
+        assert s is not None
+        return s
 
 
 class EvalTokenResponse(BaseModel):
@@ -64,7 +109,28 @@ class SignupRequest(BaseModel):
     city: str = Field(default="Bengaluru", min_length=2, max_length=60)
     diet: DietType = "veg"
     allergens: list[str] = Field(default_factory=list)
-    budget_rupees: int | None = Field(default=500, ge=0, le=100_000)
+    budget_rupees: SafeInt | None = Field(default=500, ge=0, le=100_000)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        return _validate_email_str(v)
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        if not v or not v.strip():
+            raise ValueError("password must not be blank.")
+        return v
+
+    @field_validator("display_name", "address", "city")
+    @classmethod
+    def check_non_blank(cls, v: str, info: Any) -> str:
+        s = _validate_non_blank(v, info.field_name or "field")
+        assert s is not None
+        if info.field_name == "city" and len(s) < 2:
+            raise ValueError("city must be at least 2 characters.")
+        return s
 
 
 class LoginRequest(BaseModel):
@@ -76,11 +142,19 @@ class ProfileUpdateRequest(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=80)
     address: str | None = Field(default=None, min_length=1, max_length=240)
     city: str | None = Field(default=None, min_length=2, max_length=60)
-    lat: float | None = None
-    lng: float | None = None
+    lat: SafeFloat | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    lng: SafeFloat | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
     diet: DietType | None = None
     allergens: list[str] | None = None
-    budget_rupees: int | None = Field(default=None, ge=0, le=100_000)
+    budget_rupees: SafeInt | None = Field(default=None, ge=0, le=100_000)
+
+    @field_validator("display_name", "address", "city")
+    @classmethod
+    def check_non_blank(cls, v: str | None, info: Any) -> str | None:
+        s = _validate_non_blank(v, info.field_name or "field")
+        if s is not None and info.field_name == "city" and len(s) < 2:
+            raise ValueError("city must be at least 2 characters.")
+        return s
 
 
 class AuthResponse(BaseModel):
@@ -117,7 +191,7 @@ class DishItem(BaseModel):
     allergens: list[str]
     tags: list[str] = Field(default_factory=list)
     price_paise: int = Field(ge=0)
-    price_rupees: int = Field(ge=0)
+    price_rupees: float = Field(ge=0)
     prep_minutes: int = Field(ge=1)
     rating: float
 
@@ -173,6 +247,7 @@ class OrderPreview(BaseModel):
     eta_is_estimate: bool = True
     requires_second_confirmation: bool = False
     second_confirmation_reasons: list[str] = Field(default_factory=list)
+    address_changed_warning: str | None = None
     warning: str | None = None
 
 
@@ -193,16 +268,22 @@ class OrderRecord(BaseModel):
     status_updated_at: str
     timeline: list[dict[str, str]] = Field(default_factory=list)
     idempotent_replay: bool = False
+    warning: str | None = None
 
 
 class AddToCartRequest(BaseModel):
     dish_id: str = Field(min_length=1, max_length=32)
-    quantity: int = Field(default=1, ge=1, le=20)
+    quantity: SafeInt = Field(default=1, ge=1, le=20)
     replace_cart: bool = False
 
 
 class PreviewOrderRequest(BaseModel):
     address: str | None = Field(default=None, min_length=1, max_length=240)
+
+    @field_validator("address")
+    @classmethod
+    def check_address(cls, v: str | None) -> str | None:
+        return _validate_non_blank(v, "address")
 
 
 class PlaceOrderRequest(BaseModel):
@@ -233,12 +314,18 @@ class SolverRequest(BaseModel):
     city: str | None = None
     cuisine: str | None = None
     dish_query: str | None = None
-    max_total_rupees: int | None = Field(default=None, ge=0)
-    max_eta_minutes: int | None = Field(default=None, ge=1)
-    min_spice: int | None = Field(default=None, ge=0, le=5)
-    max_spice: int | None = Field(default=None, ge=0, le=5)
+    max_total_rupees: SafeInt | None = Field(default=None, ge=0)
+    max_eta_minutes: SafeInt | None = Field(default=None, ge=1)
+    min_spice: SafeInt | None = Field(default=None, ge=0, le=5)
+    max_spice: SafeInt | None = Field(default=None, ge=0, le=5)
     light_only: bool = False
     dessert_only: bool = False
-    servings: int = Field(default=1, ge=1, le=20)
+    servings: SafeInt = Field(default=1, ge=1, le=20)
     extra_allergens: list[str] = Field(default_factory=list)
     tighter_diet: DietType | None = None
+
+    @model_validator(mode="after")
+    def check_spice_range(self) -> SolverRequest:
+        if self.min_spice is not None and self.max_spice is not None and self.min_spice > self.max_spice:
+            raise ValueError("min_spice must be <= max_spice.")
+        return self

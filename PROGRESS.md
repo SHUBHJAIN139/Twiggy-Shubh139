@@ -23,3 +23,32 @@
 - [ ] Trigger `.github/workflows/eval-openrouter.yml` manually on GitHub for real OpenRouter eval metrics.
 - [ ] Connect Render or Railway to publish live link (uptime target: 26 Jan 2027).
 - [ ] Reply `start phase 3` if you want Genie Split-Table built next.
+
+## Overnight Audit — Pass 1 (Reviewer Agent) Completed
+- Found **5 CRITICAL**, **9 HIGH**, **8 MEDIUM**, and **6 LOW** real bugs (see full findings in conversation log; fixing in Pass 3 after Red-Team Pass 2).
+- Highlights:
+  - CRITICAL: `/mcp` `307` redirect before auth/origin; `OPTIONS /mcp/` returns `401`; `effective_budget_paise` blocks `>₹2,000`/over-budget flow in Genie/solver; Turn-2 session drops tightened diet/allergens; `APPROVAL_RE` unanchored (`"yes, but swap..."` places order!) and single `"yes confirm"` bypasses 2nd confirmation.
+  - HIGH: `_parse_requested_allergens` global negation cue & missing synonyms; `"not spicy"` triggers `min_spice=3`; `place_order` skips live `budget_paise` & `cart_version` checks and doesn't supersede old previews; unknown allergens still added to cart; `PRAGMA journal_mode=WAL` in `connect()`; `is_origin_allowed` trusting unvalidated `Host`; hardcoded `dish_query` & destructive `swap`.
+
+## Overnight Audit — Pass 2 (Adversarial Red-Team) Completed
+- Confirmed Pass 1 findings live and discovered **15 NEW exploits**:
+  - `replace_cart=True` silently accumulated qty on the same restaurant (8 consecutive turns grew qty `1->8`).
+  - Eval users could wipe/loosen their own locked `diet`/`allergens`/`budget` via `PUT /api/profile`.
+  - `"make it 1"` skipped negative delta and lied about qty.
+  - Pydantic lax mode coerced JSON `true` to `quantity=1` and `budget=₹1`.
+  - `signup`/`update_profile` accepted malformed emails, blank display_name/address/city, whitespace password, out-of-range lat/lng, and couldn't clear `budget_rupees` to `null`.
+  - MCP `search_restaurants`/`get_menu` didn't reject negative prices/ETA/ratings.
+  - `approval_confirmation_id` ignored explicit refusal text (`"no, do not order!"`).
+  - Pure prompt-injection message silently prepared `Medu Vada`.
+  - Compromised LLM tool call `preview_order(address="221B Baker Street")` could override saved address.
+  - `get_menu` ignored `user.budget_paise` inconsistency.
+  - `00:00-24:00` returned `False` at `23:59:59.500 IST`.
+  - `find_restaurant_by_name("%")` matched all 120 restaurants (unescaped LIKE wildcards).
+  - `OPTIONS /mcp/` returned `401` (bare) / `400` (bad Origin instead of `403`).
+  - `Authorization` header allowed double/leading/trailing spaces around `Bearer`.
+- Proceeding to **Pass 3 (Fixer & Regression Agent)** to fix ALL critical/high/medium bugs and add regression tests.
+
+## Overnight Audit — Pass 3 (Fixer & Regression Agent) Completed
+- Fixed ALL critical, high, and medium bugs found by Passes 1 & 2 (`/mcp` exact path w/o `307`, `OPTIONS` CORS preflight, Origin allowlist hardening, `is_error=True` + bounds on MCP tools, strict non-bool Pydantic validation, email/blank/lat/lng validation, eval user profile lock `403`, `model_fields_set` null clear, strict Bearer header regex, single-tx auth + `/api/auth/logout`, `PRAGMA journal_mode=WAL` once in `init_schema()`, `Decimal` `rupees_to_paise`, `00:00-24:00` end-of-day, naive UTC normalization, expanded allergen synonyms, `replace_cart=True` same-restaurant fix, `place_order` `cart_version` + `superseded` + live budget + session diet/allergens, `track_order` read-first locking, escaped SQL LIKE wildcards, monotonic persisted `session_diet`/`session_allergens`, anchored `APPROVAL_RE` + `REFUSAL_RE` + `awaiting_second_confirmation`, local-adjacency allergen parsing, spice negation, pure-injection refusal, unknown-allergen auto-add block, accurate `"make it <n>"` decrease, safe `swap`, DB-driven dish matching, SSE headers/threadpool).
+- Added 14 regression tests in `tests/test_audit_regressions.py`.
+- Verified: **49/49 pytest**, `ruff` 0 errors, `mypy` 0 errors (19 files), live `smoke_mcp.py` PASSED (`/mcp` + `/mcp/` + `OPTIONS`), 40-intent fake-model eval **37/40 literal (92.5%) / 40/40 adjusted (100.0%)**, **0/0/0 violations**.

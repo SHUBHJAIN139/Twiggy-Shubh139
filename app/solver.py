@@ -27,7 +27,13 @@ class SafeCartSolver:
         self.db = db
         self.clock = clock
 
-    def solve(self, user: UserProfile, req: SolverRequest) -> dict[str, Any]:
+    def solve(
+        self,
+        user: UserProfile,
+        req: SolverRequest,
+        *,
+        allow_over_budget_with_confirmation: bool = False,
+    ) -> dict[str, Any]:
         """Find safe single-dish carts matching all constraints, or pinpoint blocking rules."""
         validate_spice_level(req.min_spice)
         validate_spice_level(req.max_spice)
@@ -36,7 +42,11 @@ class SafeCartSolver:
         eff_diet = effective_diet(user.diet, req.tighter_diet)
         allergen_res = effective_allergens(user.allergens, req.extra_allergens)
         req_max_paise = rupees_to_paise(req.max_total_rupees) if req.max_total_rupees is not None else None
-        max_total_paise = effective_budget_paise(user.budget_paise, req_max_paise)
+        max_total_paise = (
+            req_max_paise
+            if allow_over_budget_with_confirmation
+            else effective_budget_paise(user.budget_paise, req_max_paise)
+        )
         now_utc = self.clock()
 
         with self.db.read() as conn:

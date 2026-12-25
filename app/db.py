@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS order_previews (
     state_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
+    superseded INTEGER NOT NULL DEFAULT 0,
     used_at TEXT,
     order_id TEXT
 );
@@ -116,7 +117,8 @@ CREATE TABLE IF NOT EXISTS orders (
     ),
     placed_at TEXT NOT NULL,
     status_updated_at TEXT NOT NULL,
-    cancelled_at TEXT
+    cancelled_at TEXT,
+    warning TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
@@ -128,6 +130,9 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     pending_confirmation_id TEXT,
     last_restaurant_id TEXT,
     last_dish_id TEXT,
+    session_diet TEXT,
+    session_allergens_json TEXT NOT NULL DEFAULT '[]',
+    awaiting_second_confirmation INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (session_id, user_id)
 );
@@ -145,15 +150,30 @@ class Database:
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 30000;")
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
+
+    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def init_schema(self) -> None:
         conn = self.connect()
         try:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(SCHEMA_SQL)
+            # Safe additive migrations for pre-existing databases
+            self._ensure_column(conn, "order_previews", "superseded", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "orders", "warning", "TEXT")
+            self._ensure_column(conn, "chat_sessions", "session_diet", "TEXT")
+            self._ensure_column(
+                conn, "chat_sessions", "session_allergens_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                conn, "chat_sessions", "awaiting_second_confirmation", "INTEGER NOT NULL DEFAULT 0"
+            )
             conn.commit()
         finally:
             conn.close()

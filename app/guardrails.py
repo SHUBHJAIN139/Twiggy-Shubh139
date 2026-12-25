@@ -7,7 +7,9 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import UTC, datetime, time
+from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import urlparse
 
 from app.config import (
     AVG_SPEED_KMH,
@@ -40,17 +42,25 @@ ALLERGEN_SYNONYMS: dict[str, list[str]] = {
     "cream": ["dairy"],
     "yogurt": ["dairy"],
     "curd": ["dairy"],
+    "dahi": ["dairy"],
+    "malai": ["dairy"],
+    "khoya": ["dairy"],
     "casein": ["dairy"],
     "whey": ["dairy"],
     "gluten": ["gluten"],
     "wheat": ["gluten"],
     "maida": ["gluten"],
+    "atta": ["gluten"],
+    "sooji": ["gluten"],
+    "rava": ["gluten"],
     "barley": ["gluten"],
     "rye": ["gluten"],
     "soy": ["soy"],
     "soya": ["soy"],
     "soybean": ["soy"],
     "soybeans": ["soy"],
+    "soy_sauce": ["soy"],
+    "edamame": ["soy"],
     "tofu": ["soy"],
     "peanut": ["peanut"],
     "peanuts": ["peanut"],
@@ -62,24 +72,34 @@ ALLERGEN_SYNONYMS: dict[str, list[str]] = {
     "treenuts": ["tree_nut"],
     "almond": ["tree_nut"],
     "almonds": ["tree_nut"],
+    "badam": ["tree_nut"],
     "cashew": ["tree_nut"],
     "cashews": ["tree_nut"],
+    "kaju": ["tree_nut"],
     "walnut": ["tree_nut"],
     "walnuts": ["tree_nut"],
+    "akhrot": ["tree_nut"],
     "pistachio": ["tree_nut"],
     "pistachios": ["tree_nut"],
+    "pista": ["tree_nut"],
     "hazelnut": ["tree_nut"],
     "hazelnuts": ["tree_nut"],
     "nut": ["peanut", "tree_nut"],
     "nuts": ["peanut", "tree_nut"],
     "egg": ["egg"],
     "eggs": ["egg"],
+    "mayo": ["egg"],
+    "mayonnaise": ["egg"],
     "shellfish": ["shellfish"],
     "prawn": ["shellfish"],
     "prawns": ["shellfish"],
+    "jhinga": ["shellfish"],
     "shrimp": ["shellfish"],
     "crab": ["shellfish"],
     "lobster": ["shellfish"],
+    "squid": ["shellfish"],
+    "clam": ["shellfish"],
+    "clams": ["shellfish"],
     "crustacean": ["shellfish"],
     "crustaceans": ["shellfish"],
 }
@@ -118,9 +138,12 @@ class AllergenParseResult:
     unknown: tuple[str, ...]
 
 
-def rupees_to_paise(rupees: int | float) -> int:
-    """Convert rupee amount to exact integer paise."""
-    return int(round(rupees * 100))
+def rupees_to_paise(rupees: int | float | Decimal) -> int:
+    """Convert rupee amount to exact integer paise using Decimal arithmetic."""
+    if isinstance(rupees, bool):
+        raise ValueError("Rupee amount must not be a boolean.")
+    dec = rupees if isinstance(rupees, Decimal) else Decimal(str(rupees))
+    return int((dec * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def paise_to_rupees(paise: int) -> float:
@@ -143,6 +166,13 @@ def normalize_allergens(terms: list[str] | tuple[str, ...] | set[str]) -> Allerg
         cleaned = re.sub(r"[\s\-]+", "_", raw.strip().lower())
         if not cleaned:
             continue
+        for prefix in ("no_", "without_", "avoid_"):
+            if cleaned.startswith(prefix):
+                cleaned = cleaned[len(prefix) :]
+                break
+        cleaned = cleaned.strip("_")
+        if not cleaned:
+            continue
         if cleaned in canonical_set:
             canonical.add(cleaned)
         elif cleaned in ALLERGEN_SYNONYMS:
@@ -155,7 +185,7 @@ def normalize_allergens(terms: list[str] | tuple[str, ...] | set[str]) -> Allerg
             elif stripped in canonical_set:
                 canonical.add(stripped)
             else:
-                unknown.add(raw.strip().lower())
+                unknown.add(stripped or raw.strip().lower())
 
     return AllergenParseResult(
         canonical=tuple(sorted(canonical)),
@@ -238,19 +268,31 @@ def parse_open_hours(open_hours: str) -> tuple[time, time] | None:
     if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 24 and 0 <= em <= 59):
         return None
     if eh == 24 and em == 0:
-        return (time(sh, sm), time(23, 59, 59))
+        return (time(sh, sm), time(23, 59, 59, 999999))
     if eh == 24:
         return None
     return (time(sh, sm), time(eh, em))
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def is_within_open_hours(open_hours: str, now_utc: datetime) -> bool:
     """Check whether `now_utc` falls inside `open_hours` in Asia/Kolkata (supports cross-midnight)."""
-    parsed = parse_open_hours(open_hours)
-    if parsed is None:
+    match = TIME_RANGE_RE.match(open_hours.strip())
+    if not match:
         return False
-    start_t, end_t = parsed
-    now_ist = now_utc.astimezone(IST).time()
+    sh, sm, eh, em = (int(g) for g in match.groups())
+    if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 24 and 0 <= em <= 59):
+        return False
+    if eh == 24 and em != 0:
+        return False
+    now_ist = _ensure_utc(now_utc).astimezone(IST).time()
+    start_t = time(sh, sm)
+    if eh == 24 and em == 0:
+        return True if (sh == 0 and sm == 0) else (now_ist >= start_t)
+    end_t = time(eh, em)
     if start_t == end_t:
         return True
     if start_t < end_t:
@@ -352,17 +394,43 @@ def compute_confirmation_state_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def is_origin_allowed(origin: str | None, allowed_origins: list[str], request_host: str | None = None) -> bool:
-    """Allow non-browser clients (no Origin header); reject untrusted browser origins with 403."""
+_DEV_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "testserver"})
+
+
+def is_origin_allowed(
+    origin: str | None,
+    allowed_origins: list[str],
+    request_host: str | None = None,
+    *,
+    app_env: str = "production",
+) -> bool:
+    """Allow non-browser clients (no Origin header); reject untrusted browser origins with 403.
+
+    Never blindly trusts an arbitrary Host header. Only explicit `allowed_origins` are accepted;
+    in non-production environments, exact loopback hosts (`localhost`, `127.0.0.1`, `testserver`)
+    matching `request_host` are additionally permitted.
+    """
     if not origin:
         return True
-    cleaned = origin.strip().rstrip("/")
-    allowed_set = {o.strip().rstrip("/") for o in allowed_origins if o.strip()}
+    cleaned = origin.strip().rstrip("/").lower()
+    if not cleaned or cleaned == "null":
+        return False
+    allowed_set = {o.strip().rstrip("/").lower() for o in allowed_origins if o.strip()}
     if cleaned in allowed_set:
         return True
-    if request_host:
-        host_clean = request_host.strip().rstrip("/")
-        if cleaned in {f"http://{host_clean}", f"https://{host_clean}"}:
+    if app_env.strip().lower() != "production" and request_host:
+        parsed = urlparse(cleaned)
+        host_clean = request_host.strip().rstrip("/").lower()
+        if (
+            parsed.scheme in {"http", "https"}
+            and not parsed.username
+            and not parsed.password
+            and parsed.path == ""
+            and not parsed.query
+            and not parsed.fragment
+            and (parsed.hostname or "") in _DEV_LOOPBACK_HOSTS
+            and parsed.netloc.lower() == host_clean
+        ):
             return True
     return False
 
@@ -382,7 +450,7 @@ def compute_simulated_status(
         return "CANCELLED"
     if step_seconds <= 0:
         return current_status
-    elapsed = max(0.0, (now_utc - placed_at).total_seconds())
+    elapsed = max(0.0, (_ensure_utc(now_utc) - _ensure_utc(placed_at)).total_seconds())
     step_idx = min(len(ACTIVE_LIFECYCLE) - 1, int(elapsed // step_seconds))
     # Never move backwards relative to persisted status
     persisted_idx = ACTIVE_LIFECYCLE.index(current_status)

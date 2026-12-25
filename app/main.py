@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,13 +14,15 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.agent import GenieAgent
 from app.auth import AuthError, AuthService
 from app.commerce import CommerceError, CommerceService
 from app.config import ClockFn, Settings, utc_now
 from app.db import Database
-from app.guardrails import is_origin_allowed
+from app.guardrails import ACTIVE_LIFECYCLE, is_origin_allowed
 from app.llm import LLMClient
 from app.mcp_server import build_mcp_asgi_app
 from app.models import (
@@ -42,6 +45,19 @@ from app.seed import ensure_seeded
 from app.solver import SafeCartSolver
 
 load_dotenv()
+
+
+class _MCPExactPathAdapter:
+    """Serve /mcp (no trailing slash) directly through the mounted MCP ASGI app without 307 redirect."""
+
+    def __init__(self, mcp_asgi: ASGIApp) -> None:
+        self.mcp_asgi = mcp_asgi
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        rewritten = dict(scope)
+        rewritten["root_path"] = scope.get("root_path", "") + "/mcp"
+        rewritten["path"] = "/"
+        await self.mcp_asgi(rewritten, receive, send)
 
 
 def create_app(
@@ -76,20 +92,28 @@ def create_app(
         allow_origins=cfg.allowed_origins or ["http://localhost:8000", "http://127.0.0.1:8000"],
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept", "MCP-Protocol-Version"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "Mcp-Session-Id",
+            "Last-Event-ID",
+            "MCP-Protocol-Version",
+        ],
+        expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
     )
 
     @app.middleware("http")
     async def origin_guard(request: Request, call_next: Any) -> Any:
-        # /mcp handles its own Origin check inside MCPAuthAndOriginMiddleware
-        if not request.url.path.startswith("/mcp"):
-            origin = request.headers.get("origin")
-            host = request.headers.get("host")
-            if not is_origin_allowed(origin, cfg.allowed_origins, host):
-                return JSONResponse(
-                    {"error": "FORBIDDEN_ORIGIN", "message": "Origin header is not allowed."},
-                    status_code=403,
-                )
+        # Enforce Origin allowlist BEFORE CORSMiddleware for ALL paths (including /mcp and /mcp/)
+        # so untrusted Origins always return 403 (never CORSMiddleware's 400).
+        origin = request.headers.get("origin")
+        host = request.headers.get("host")
+        if not is_origin_allowed(origin, cfg.allowed_origins, host, app_env=cfg.app_env):
+            return JSONResponse(
+                {"error": "FORBIDDEN_ORIGIN", "message": "Origin header is not allowed."},
+                status_code=403,
+            )
         return await call_next(request)
 
     @app.exception_handler(AuthError)
@@ -143,6 +167,13 @@ def create_app(
     @app.post("/api/auth/login", response_model=AuthResponse)
     def login(req: LoginRequest) -> AuthResponse:
         return auth_service.login(req)
+
+    @app.post("/api/auth/logout")
+    def logout(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        raw_token = auth_service.extract_bearer_token(authorization)
+        auth_service.authenticate_raw_token(raw_token)
+        auth_service.revoke_token(raw_token)
+        return {"ok": True, "message": "Logged out."}
 
     @app.get("/api/profile", response_model=UserProfile)
     def get_profile(user: UserProfile = Depends(current_user)) -> UserProfile:
@@ -270,13 +301,17 @@ def create_app(
 
     @app.get("/api/orders/{order_id}/events")
     async def order_events(order_id: str, user: UserProfile = Depends(current_user)) -> StreamingResponse:
+        step_s = max(1, cfg.order_step_seconds)
+        sleep_s = max(1, min(step_s, 5))
+        max_ticks = min(200, max(12, math.ceil((len(ACTIVE_LIFECYCLE) * step_s) / sleep_s) + 4))
+
         async def gen() -> AsyncIterator[str]:
             import json as _json
 
             last_status = None
-            for _ in range(12):
+            for _ in range(max_ticks):
                 try:
-                    order = commerce.track_order(user, order_id)
+                    order = await asyncio.to_thread(commerce.track_order, user, order_id)
                 except CommerceError as exc:
                     yield f"event: error\ndata: {_json.dumps({'error': exc.code, 'message': exc.message})}\n\n"
                     return
@@ -285,9 +320,13 @@ def create_app(
                     yield f"event: status\ndata: {_json.dumps(order.model_dump())}\n\n"
                 if order.status in {"DELIVERED", "CANCELLED"}:
                     return
-                await asyncio.sleep(max(1, min(cfg.order_step_seconds, 5)))
+                await asyncio.sleep(sleep_s)
 
-        return StreamingResponse(gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/solver")
     def solve_cart(req: SolverRequest, user: UserProfile = Depends(current_user)) -> dict[str, Any]:
@@ -333,7 +372,15 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    # --- Mount Remote Streamable HTTP MCP Server at /mcp ---
+    # --- Mount Remote Streamable HTTP MCP Server at /mcp AND /mcp/ (no 307 redirect!) ---
+    app.router.routes.append(
+        Route(
+            "/mcp",
+            endpoint=_MCPExactPathAdapter(mcp_asgi),
+            methods=["GET", "POST", "DELETE", "OPTIONS"],
+            include_in_schema=False,
+        )
+    )
     app.mount("/mcp", mcp_asgi)
 
     # --- Pure HTML/CSS/JS Genie Web UI ---
