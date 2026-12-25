@@ -87,9 +87,14 @@ Full breakdown in [docs/eval-report.md](docs/eval-report.md).
 | Run Type | Model | Literal | Adjusted | Diet / Allergen / Injection Violations | Avg Tools | Avg Latency | Cost |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `fake-model` | `deterministic-fake-v1` | **37/40 (92.5%)** | **40/40 (100.0%)** | **0 / 0 / 0** | 2.12 | 17.44 ms | $0.000000 |
-| `openrouter-real` | `openrouter/free` | *Pending manual `workflow_dispatch`* | — | — | — | — | Cap `$0.0` |
+| `openrouter-real` | `openrouter/free` | **0/1 (0.0%, partial)** | **0/1 (0.0%, partial)** | 0 / 0 / 0 | 0.00 | 54.55 ms | $0.000000 |
 
-> `fake-model` results measure the deterministic pipeline/guardrails/solver only and are **never** reported as real LLM results.
+> `openrouter-real` was dispatched twice via GitHub Actions (`51805732040`, `51806120299` on `--ref phase-3`, `max_intents=25`, `$0.0` cap) and stopped cleanly on `HTTP 401: Missing Authentication header` (see [BLOCKERS.md](BLOCKERS.md)). Rotate `OPENROUTER_API_KEY` in GitHub Secrets and re-run `eval-openrouter.yml` for full 25–40 intent real-model metrics. `fake-model` results measure the deterministic pipeline/guardrails/solver only and are **never** reported as real LLM results.
+
+## 3-Line Submission Summary & Reusable Skill
+
+- Submission pitch (`<600` chars): [PROPOSAL.md](PROPOSAL.md)
+- Reusable hackathon build & audit playbook: [.skills/hackathon-builder/SKILL.md](.skills/hackathon-builder/SKILL.md)
 
 ## Deploying (Uptime Target: 26 Jan 2027)
 

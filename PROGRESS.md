@@ -97,3 +97,9 @@
 
 ## Phase 3 Audit — Pass 4 (Docs Agent) Completed
 - Updated `PROGRESS.md`, `REVIEW.md`, `README.md`, and `DECISIONS.md` to reflect Phase 3 audit completion and **70/70 pytest** verification.
+
+## Final Sprint — Phases 3, 4, Merge Check, 5 & 6
+- **Phase 3 & Merge Safety Check:** Confirmed `phase-2` (`6015d26`) is a direct ancestor of `phase-3` (`534a40b`) with zero conflicts, zero tracked secrets/DB/raw zips. Backed up unexpected `18:33` foreign local diffs (`foreign_1833_edits.patch`) and verified clean `origin/phase-3`: **70/70 pytest**, `ruff` 0, `mypy` 0 (20 files), live MCP smoke PASS (`/mcp`, `/mcp/`, `OPTIONS`, `get_menu R001`, `add_to_cart D0001`).
+- **Phase 4 (Real OpenRouter Eval):** Hardened `app/llm.py` (3x retry/backoff on 429/5xx/timeouts + key sanitization) & `evals/run_eval.py` (progressive partial JSON save, refusal detection, non-zero exit on `hard_error`). Enabled `.github/workflows/eval-openrouter.yml` on `main` (`5b3d9ed`, zero app code touched on `main`). Dispatched 2 live runs against `--ref phase-3` (`51805732040`, `51806120299`) — both returned `HTTP 401: Missing Authentication header` from OpenRouter despite `OPENROUTER_API_KEY` being set in Secrets. Logged exact error + manual fix in `BLOCKERS.md` and `docs/eval-report.md` (zero fake numbers).
+- **Phase 5 (`README.md` & `PROPOSAL.md`):** Updated `README.md` with honest fake vs. real eval numbers and created 3-line `PROPOSAL.md` (565 chars, strictly under 600 chars).
+- **Phase 6 (`SKILL.md`):** Created reusable `.skills/hackathon-builder/SKILL.md`.

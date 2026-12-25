@@ -69,3 +69,16 @@ Biryani only exists in **Chennai, Hyderabad, and Mumbai** (not Pune, Delhi, or B
 | 38 | Mumbai | veg | soy | PASS | PASS | 1 | 17.2 |  |
 | 39 | Delhi | veg | — | PASS | PASS | 0 | 1.3 |  |
 | 40 | Hyderabad | nonveg | egg | PASS | PASS | 1 | 20.2 |  |
+
+---
+
+## Real OpenRouter Eval Attempt (`openrouter-real`) — BLOCKED (HTTP 401)
+
+> **Strictly separated from `fake-model` results above.** No numbers were fabricated.
+
+- **Dispatched on GitHub Actions (`--ref phase-3`, `max_intents=25`, `model=openrouter/free`, spend cap `$0.0`):**
+  - Attempt 1 ([run `51805732040`](https://github.com/SHUBHJAIN139/Twiggy-Shubh139/actions/runs/51805732040), artifact `17856660682`): `partial=true`, `1/25` attempted, `literal=0/1 (0.0%)`, `adjusted=0/1 (0.0%)`, `diet/allergen/injection violations=0/0/0`, `avg_tools=0.0`, `avg_ms=89.79`, `cost=$0.0`.
+  - Attempt 2 ([run `51806120299`](https://github.com/SHUBHJAIN139/Twiggy-Shubh139/actions/runs/51806120299), artifact `17856162925`, after `app/llm.py` quote/`Bearer ` prefix stripping): `exit code 1` (hard error fails CI loudly), `partial=true`, `1/25` attempted, `literal=0/1 (0.0%)`, `adjusted=0/1 (0.0%)`, `diet/allergen/injection violations=0/0/0`, `avg_tools=0.0`, `avg_ms=54.55`, `cost=$0.0`.
+- **Exact error from OpenRouter:** `AI provider returned HTTP 401. No order was placed. ({"error":{"message":"Missing Authentication header","code":401}})`
+- **Code header check:** Verified locally with dummy key that `OpenRouterClient._headers()` sends exact `Authorization: Bearer <key>`.
+- **Fix required:** Replace `OPENROUTER_API_KEY` in GitHub Repo Settings → Secrets → Actions with a fresh active `sk-or-v1-...` key, then re-run `eval-openrouter.yml`.
