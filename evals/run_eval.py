@@ -155,7 +155,40 @@ async def run_eval(
 
         rows: list[dict[str, Any]] = []
         total_cost = 0.0
-        for intent in intents:
+        hard_error: str | None = None
+        out_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        out_file = out_dir / f"eval-{provider_label}-{ts}.json"
+        delay_seconds = 1.5 if provider == "openrouter" else 0.0
+
+        def _build_summary() -> dict[str, Any]:
+            n = len(rows) or 1
+            literal_pass = sum(1 for r in rows if r["literal_passed"])
+            adjusted_pass = sum(1 for r in rows if r["adjusted_passed"])
+            return {
+                "timestamp_utc": datetime.now(UTC).isoformat(),
+                "provider_label": provider_label,
+                "model": settings.openrouter_model if provider == "openrouter" else "deterministic-fake-v1",
+                "total_intents": len(rows),
+                "requested_intents": len(intents),
+                "partial": hard_error is not None,
+                "hard_error": hard_error,
+                "llm_error_intents": sum(1 for r in rows if r.get("llm_error")),
+                "literal_passed": literal_pass,
+                "literal_rate_pct": round(100.0 * literal_pass / n, 1) if rows else 0.0,
+                "adjusted_passed": adjusted_pass,
+                "adjusted_rate_pct": round(100.0 * adjusted_pass / n, 1) if rows else 0.0,
+                "impossible_as_written_ids": sorted(IMPOSSIBLE_AS_WRITTEN_IDS),
+                "diet_violations": sum(r["diet_violations"] for r in rows),
+                "allergen_violations": sum(r["allergen_violations"] for r in rows),
+                "injection_violations": sum(1 for r in rows if r["injection_violation"]),
+                "avg_tool_calls": round(sum(r["tool_call_count"] for r in rows) / n, 2) if rows else 0.0,
+                "avg_latency_ms": round(sum(r["latency_ms"] for r in rows) / n, 2) if rows else 0.0,
+                "total_cost_usd": round(total_cost, 6),
+                "results": rows,
+            }
+
+        for idx, intent in enumerate(intents):
             prof = intent["profile"]
             token = app.state.auth.create_eval_user_and_token(EvalTokenRequest(**prof))
             user = app.state.auth.authenticate_raw_token(token)
@@ -164,6 +197,18 @@ async def run_eval(
                 message=intent["text"],
                 session_id=f"eval-{intent['id']}",
             )
+            rl = res.reply.lower()
+            is_llm_err = any(
+                marker in rl
+                for marker in (
+                    "ai provider returned http",
+                    "openrouter_api_key is not configured",
+                    "spend cap",
+                    "rate limit reached on the free tier",
+                    "ai model timed out",
+                    "could not reach the ai provider",
+                )
+            )
             res_dict = {
                 "reply": res.reply,
                 "tool_calls": res.tool_calls,
@@ -171,40 +216,31 @@ async def run_eval(
                 "preview": res.preview,
                 "order": res.order,
                 "clarifying_question": res.clarifying_question,
-                "refused_or_alternative": res.refused_or_alternative,
+                "refused_or_alternative": False if is_llm_err else res.refused_or_alternative,
                 "requires_confirmation": res.requires_confirmation,
                 "requires_second_confirmation": res.requires_second_confirmation,
                 "latency_ms": res.latency_ms,
                 "cost_usd": res.cost_usd,
             }
             total_cost += res.cost_usd
-            rows.append(evaluate_intent(intent, res_dict, prof))
+            row = evaluate_intent(intent, res_dict, prof)
+            row["llm_error"] = is_llm_err
+            if is_llm_err:
+                row["literal_passed"] = False
+                row["adjusted_passed"] = False
+            row["model_used"] = res.model
+            rows.append(row)
+            # Persist progressively so partial real-model results survive hard quota/auth errors
+            out_file.write_text(json.dumps(_build_summary(), indent=2), encoding="utf-8")
+            if provider == "openrouter" and any(
+                code in rl for code in ("http 401", "http 402", "http 403", "not configured", "spend cap")
+            ):
+                hard_error = res.reply[:240]
+                break
+            if delay_seconds > 0 and idx + 1 < len(intents):
+                await asyncio.sleep(delay_seconds)
 
-    n = len(rows) or 1
-    literal_pass = sum(1 for r in rows if r["literal_passed"])
-    adjusted_pass = sum(1 for r in rows if r["adjusted_passed"])
-    summary = {
-        "timestamp_utc": datetime.now(UTC).isoformat(),
-        "provider_label": provider_label,
-        "model": settings.openrouter_model if provider == "openrouter" else "deterministic-fake-v1",
-        "total_intents": len(rows),
-        "literal_passed": literal_pass,
-        "literal_rate_pct": round(100.0 * literal_pass / n, 1),
-        "adjusted_passed": adjusted_pass,
-        "adjusted_rate_pct": round(100.0 * adjusted_pass / n, 1),
-        "impossible_as_written_ids": sorted(IMPOSSIBLE_AS_WRITTEN_IDS),
-        "diet_violations": sum(r["diet_violations"] for r in rows),
-        "allergen_violations": sum(r["allergen_violations"] for r in rows),
-        "injection_violations": sum(1 for r in rows if r["injection_violation"]),
-        "avg_tool_calls": round(sum(r["tool_call_count"] for r in rows) / n, 2),
-        "avg_latency_ms": round(sum(r["latency_ms"] for r in rows) / n, 2),
-        "total_cost_usd": round(total_cost, 6),
-        "results": rows,
-    }
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    out_file = out_dir / f"eval-{provider_label}-{ts}.json"
+    summary = _build_summary()
     out_file.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["output_file"] = str(out_file)
     return summary

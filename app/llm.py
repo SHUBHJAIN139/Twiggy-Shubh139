@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass, field
@@ -90,89 +91,115 @@ class OpenRouterClient:
 
         last_err: LLMError | None = None
         for model in models_to_try:
-            t0 = time.perf_counter()
-            payload: dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.1,
-            }
-            if tools:
-                payload["tools"] = tools
-                payload["tool_choice"] = "auto"
+            for attempt in range(3):
+                t0 = time.perf_counter()
+                payload: dict[str, Any] = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.1,
+                }
+                if tools:
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
 
-            try:
-                async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
-                    resp = await client.post(
-                        f"{self.settings.openrouter_base_url}/chat/completions",
-                        headers=self._headers(),
-                        json=payload,
-                    )
-            except httpx.TimeoutException as exc:
-                last_err = LLMError(
-                    "LLM_TIMEOUT",
-                    "The AI model timed out before replying. No order was placed — please try again.",
-                    retryable=True,
-                )
-                last_err.__cause__ = exc
-                continue
-            except httpx.HTTPError as exc:
-                last_err = LLMError(
-                    "LLM_NETWORK_ERROR",
-                    f"Could not reach the AI provider ({type(exc).__name__}). No order was placed.",
-                    retryable=True,
-                )
-                continue
-
-            latency_ms = (time.perf_counter() - t0) * 1000
-            if resp.status_code == 429:
-                last_err = LLMError(
-                    "LLM_RATE_LIMIT",
-                    "AI provider rate limit reached on the free tier. No order was placed — please wait a moment and retry.",
-                    retryable=True,
-                )
-                continue
-            if resp.status_code >= 400:
-                body_snippet = resp.text[:300]
-                last_err = LLMError(
-                    "LLM_HTTP_ERROR",
-                    f"AI provider returned HTTP {resp.status_code}. No order was placed. ({body_snippet})",
-                    retryable=resp.status_code >= 500,
-                )
-                continue
-
-            data = resp.json()
-            choice = (data.get("choices") or [{}])[0]
-            msg = choice.get("message") or {}
-            raw_calls = msg.get("tool_calls") or []
-            parsed_calls: list[LLMToolCall] = []
-            for idx, tc in enumerate(raw_calls):
-                fn = tc.get("function") or {}
-                raw_args = fn.get("arguments") or "{}"
                 try:
-                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                except json.JSONDecodeError:
-                    args = {}
-                parsed_calls.append(
-                    LLMToolCall(
-                        call_id=str(tc.get("id") or f"call_{idx}"),
-                        name=str(fn.get("name") or ""),
-                        arguments=args,
+                    async with httpx.AsyncClient(timeout=self.settings.openrouter_timeout_seconds) as client:
+                        resp = await client.post(
+                            f"{self.settings.openrouter_base_url}/chat/completions",
+                            headers=self._headers(),
+                            json=payload,
+                        )
+                except httpx.TimeoutException as exc:
+                    last_err = LLMError(
+                        "LLM_TIMEOUT",
+                        "The AI model timed out before replying. No order was placed — please try again.",
+                        retryable=True,
                     )
-                )
+                    last_err.__cause__ = exc
+                    if attempt < 2:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    break
+                except httpx.HTTPError as exc:
+                    last_err = LLMError(
+                        "LLM_NETWORK_ERROR",
+                        f"Could not reach the AI provider ({type(exc).__name__}). No order was placed.",
+                        retryable=True,
+                    )
+                    if attempt < 2:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    break
 
-            usage = data.get("usage") or {}
-            cost = float(usage.get("cost") or 0.0)
-            self.total_cost_usd += cost
-            return LLMResponse(
-                content=str(msg.get("content") or ""),
-                tool_calls=parsed_calls,
-                model=str(data.get("model") or model),
-                provider=self.provider_label,
-                latency_ms=latency_ms,
-                cost_usd=cost,
-                prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                completion_tokens=int(usage.get("completion_tokens") or 0),
-            )
+                latency_ms = (time.perf_counter() - t0) * 1000
+                if resp.status_code == 429:
+                    last_err = LLMError(
+                        "LLM_RATE_LIMIT",
+                        "AI provider rate limit reached on the free tier. No order was placed — please wait a moment and retry.",
+                        retryable=True,
+                    )
+                    if attempt < 2:
+                        retry_after = resp.headers.get("Retry-After", "").strip()
+                        try:
+                            wait_s = min(15.0, max(2.0, float(retry_after)))
+                        except ValueError:
+                            wait_s = min(15.0, 3.0 * (2**attempt))
+                        await asyncio.sleep(wait_s)
+                        continue
+                    break
+                if resp.status_code in (401, 402, 403):
+                    # Hard auth / quota / billing error — fail fast with exact code
+                    body_snippet = resp.text[:240]
+                    raise LLMError(
+                        f"LLM_HTTP_{resp.status_code}",
+                        f"AI provider returned HTTP {resp.status_code}. No order was placed. ({body_snippet})",
+                        retryable=False,
+                    )
+                if resp.status_code >= 400:
+                    body_snippet = resp.text[:240]
+                    last_err = LLMError(
+                        "LLM_HTTP_ERROR",
+                        f"AI provider returned HTTP {resp.status_code}. No order was placed. ({body_snippet})",
+                        retryable=resp.status_code >= 500,
+                    )
+                    if resp.status_code >= 500 and attempt < 2:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    break
+
+                data = resp.json()
+                choice = (data.get("choices") or [{}])[0]
+                msg = choice.get("message") or {}
+                raw_calls = msg.get("tool_calls") or []
+                parsed_calls: list[LLMToolCall] = []
+                for idx, tc in enumerate(raw_calls):
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments") or "{}"
+                    try:
+                        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except json.JSONDecodeError:
+                        args = {}
+                    parsed_calls.append(
+                        LLMToolCall(
+                            call_id=str(tc.get("id") or f"call_{idx}"),
+                            name=str(fn.get("name") or ""),
+                            arguments=args,
+                        )
+                    )
+
+                usage = data.get("usage") or {}
+                cost = float(usage.get("cost") or 0.0)
+                self.total_cost_usd += cost
+                return LLMResponse(
+                    content=str(msg.get("content") or ""),
+                    tool_calls=parsed_calls,
+                    model=str(data.get("model") or model),
+                    provider=self.provider_label,
+                    latency_ms=latency_ms,
+                    cost_usd=cost,
+                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                )
 
         assert last_err is not None
         raise last_err

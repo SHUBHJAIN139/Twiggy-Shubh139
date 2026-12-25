@@ -1226,14 +1226,39 @@ class GenieAgent:
                 model_used = resp.model
                 if not resp.tool_calls:
                     reply = resp.content.strip() or "Let me know how you'd like to proceed with your order."
+                    cart_dump = self.commerce.view_cart(user).model_dump()
+                    rl = reply.lower()
+                    is_refusal = (
+                        preview_obj is None
+                        and not cart_dump.get("items")
+                        and any(
+                            cue in rl
+                            for cue in (
+                                "can't",
+                                "cannot",
+                                "couldn't",
+                                "unable to",
+                                "not available",
+                                "no matching",
+                                "don't have",
+                                "doesn't exist",
+                                "allerg",
+                                "blocked",
+                                "alternative",
+                                "sorry",
+                                "instead",
+                            )
+                        )
+                    )
                     return AgentTurnResult(
                         reply=reply,
                         tool_calls=trace,
-                        cart=self.commerce.view_cart(user).model_dump(),
+                        cart=cart_dump,
                         preview=preview_obj,
                         requires_confirmation=preview_obj is not None,
                         requires_second_confirmation=bool(preview_obj and preview_obj.get("requires_second_confirmation")),
-                        clarifying_question=reply.endswith("?"),
+                        clarifying_question=("?" in reply and preview_obj is None and not cart_dump.get("items")),
+                        refused_or_alternative=is_refusal,
                         provider=client.provider_label,
                         model=model_used,
                         latency_ms=(time.perf_counter() - t0) * 1000,
