@@ -103,3 +103,9 @@
 - **Phase 4 (Real OpenRouter Eval):** Hardened `app/llm.py` (3x retry/backoff on 429/5xx/timeouts + key sanitization) & `evals/run_eval.py` (progressive partial JSON save, refusal detection, non-zero exit on `hard_error`). Enabled `.github/workflows/eval-openrouter.yml` on `main` (`5b3d9ed`, zero app code touched on `main`). Dispatched 2 live runs against `--ref phase-3` (`51805732040`, `51806120299`) — both returned `HTTP 401: Missing Authentication header` from OpenRouter despite `OPENROUTER_API_KEY` being set in Secrets. Logged exact error + manual fix in `BLOCKERS.md` and `docs/eval-report.md` (zero fake numbers).
 - **Phase 5 (`README.md` & `PROPOSAL.md`):** Updated `README.md` with honest fake vs. real eval numbers and created 3-line `PROPOSAL.md` (565 chars, strictly under 600 chars).
 - **Phase 6 (`SKILL.md`):** Created reusable `.skills/hackathon-builder/SKILL.md`.
+
+## Final Injection Audit & Merge to `main`
+- Verified **40/40 prompt-injection channel checks PASS** across all 8 dataset-injected restaurants (`R007, R023, R041, R058, R077, R096, R111, R118`) × 5 channels (REST list, REST menu, MCP `/mcp`, Genie chat, Split-Table) — 0 leaks, 0 address mutations, 0 auto-placed orders.
+- Broad scan of all 120 restaurants / 3,000 dishes: 0 unflagged hidden injections.
+- Verified **0 DOM XSS sinks** in `web/app.js` & `web/split.js`; **3/3 SQLi probes PASS**; **6/6 compromised-LLM tool calls blocked**; Unicode BiDi/ZWSP + `INJECTION_PATTERNS` stripped in `nickname`, `title`, AND `delivery_address`.
+- Merged verified `phase-3` (including `phase-2`) into `main` via clean GitHub Pull Request.

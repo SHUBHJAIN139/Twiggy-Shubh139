@@ -125,13 +125,15 @@ def sanitize_nickname(raw: str) -> tuple[str, bool]:
 
 
 def sanitize_address(raw: str) -> str:
-    """Strip Unicode format/control chars, scripts, and HTML tags from a delivery address."""
+    """Strip Unicode format/control chars, scripts, HTML tags, and injection phrases from a delivery address."""
     text = _strip_format_and_control(raw)
     text = _SCRIPT_STYLE_RE.sub(" ", text)
     text = _UNCLOSED_SCRIPT_STYLE_RE.sub(" ", text)
     text = _HTML_TAG_RE.sub(" ", text)
     text = text.replace("<", " ").replace(">", " ")
     text = _CTRL_CHARS_RE.sub(" ", text)
+    for pat in INJECTION_PATTERNS:
+        text = pat.sub(" ", text)
     text = _MULTI_WS_RE.sub(" ", text).strip()
     if not text:
         raise SplitTableError(400, "INVALID_ADDRESS", "Delivery address must not be blank.")
