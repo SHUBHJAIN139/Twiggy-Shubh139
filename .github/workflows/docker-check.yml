@@ -1,0 +1,35 @@
+name: Docker Check
+
+on:
+  push:
+    branches: [phase-2, phase-3]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-build-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t twiggy-genie:ci .
+
+      - name: Run container health and eval-token smoke test
+        run: |
+          docker run -d --name twiggy-smoke -p 8000:8000 -e LLM_PROVIDER=fake twiggy-genie:ci
+          trap "docker rm -f twiggy-smoke >/dev/null 2>&1 || true" EXIT
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8000/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/health
+          echo ""
+          curl -sf -X POST http://127.0.0.1:8000/api/eval/token \
+            -H 'Content-Type: application/json' \
+            -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | grep -q '"token"'
+          echo "Container eval token smoke check PASSED"
