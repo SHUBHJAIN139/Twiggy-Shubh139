@@ -60,9 +60,15 @@ class OpenRouterClient:
         self.model_name = settings.openrouter_model
         self.total_cost_usd = 0.0
 
+    def _clean_api_key(self) -> str:
+        key = self.settings.openrouter_api_key.strip().strip('"').strip("'").strip()
+        if key.lower().startswith("bearer "):
+            key = key[7:].strip()
+        return key
+
     def _headers(self) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
+            "Authorization": f"Bearer {self._clean_api_key()}",
             "Content-Type": "application/json",
             "HTTP-Referer": self.settings.openrouter_http_referer,
             "X-Title": self.settings.openrouter_app_title,
@@ -73,7 +79,7 @@ class OpenRouterClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMResponse:
-        if not self.settings.openrouter_api_key:
+        if not self._clean_api_key():
             raise LLMError(
                 "LLM_NOT_CONFIGURED",
                 "OPENROUTER_API_KEY is not configured. Add it to .env or switch LLM_PROVIDER=fake.",

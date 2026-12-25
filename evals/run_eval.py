@@ -337,6 +337,9 @@ def main() -> int:
         args.write_report.parent.mkdir(parents=True, exist_ok=True)
         args.write_report.write_text(format_markdown_report(summary), encoding="utf-8")
         print(f"Wrote summary report to {args.write_report}")
+    if summary.get("hard_error"):
+        print(f"HARD ERROR: {summary['hard_error']}")
+        return 1
     return 0 if summary["diet_violations"] == 0 and summary["allergen_violations"] == 0 else 1
 
 
