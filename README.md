@@ -6,19 +6,19 @@ Safe food-ordering platform over **REST**, **remote Streamable HTTP MCP (`/mcp`)
 > **Live Uptime Target:** Through **26 Jan 2027**  
 > **Repo Verification:** `SHUBHJAIN139/Twiggy-Shubh139` (public, created `2026-12-23 20:42:57 UTC` / `2026-12-24 02:12:57 IST`, post-21 Dec cutoff ✅)
 
-## Feature Status (Branch `phase-2`)
+## Feature Status (Branch `phase-3`)
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Auth & Profile (M1) | Done | Email/password signup & login (`scrypt`), profile edit, opaque SHA-256-hashed Bearer tokens, per-user isolation |
-| Eval Token Contract | Done | `POST /api/eval/token` `{diet, allergens, city, budget}` → `{"token": "..."}` |
+| Auth & Profile (M1) | Done | Email/password signup & login (`scrypt`), profile edit (`model_fields_set` null clear), eval profile lock (`403`), `/api/auth/logout`, opaque SHA-256-hashed Bearer tokens |
+| Eval Token Contract | Done | `POST /api/eval/token` `{diet, allergens, city, budget}` → `{"token": "..."}` (strict non-bool validation) |
 | Commerce API (M2) | Done | 120 restaurants (`R001`–`R120`), 3,000 dishes (`D0001`–`D3000`), integer paise, filters, ETA, single-restaurant cart, restart-safe order lifecycle simulator |
-| Streamable HTTP MCP Server (M3) | Done | Official `mcp` Python SDK (`2.4.1`, `MCPServer`), stateless `/mcp`, Bearer auth (`401`), Origin check (`403`), all 8 typed tools, no `user_id` arg |
-| Genie Web Agent & UI (M4) | Done | SSE streaming chat, visible tool-call trace, live cart, preview card, approval & second-confirm buttons, pure HTML/CSS/JS |
-| Guardrails in Code (M5) | Done | Shared `app/guardrails.py` across REST, MCP & Genie (diet, allergens/synonyms/unknown, monotonicity, `> ₹2,000` & budget re-confirm, `is_open` + IST `open_hours`, injection stripping, single-use state-bound `confirmation_id`) |
-| Evals (M6) | Done (fake-model) | All 40 sample intents evaluated (`docs/eval-report.md`); real OpenRouter eval wired as manual `workflow_dispatch` (`.github/workflows/eval-openrouter.yml`) |
+| Streamable HTTP MCP Server (M3) | Done | Official `mcp` Python SDK (`2.4.1`, `MCPServer`), stateless `/mcp` **and** `/mcp/` (zero `307` redirect), `OPTIONS` CORS preflight, `401`/`403`, `is_error=True` on errors, all 8 typed tools, no `user_id` arg |
+| Genie Web Agent & UI (M4) | Done | SSE streaming chat, visible tool-call trace, live cart, preview card, approval & second-confirm buttons, monotonic session diet/allergens, pure HTML/CSS/JS |
+| Guardrails in Code (M5) | Done | Shared `app/guardrails.py` across REST, MCP, Genie & Split-Table (hardened by 3-pass overnight audit + 14 regression tests) |
+| Evals (M6) | Done (`fake-model`) | All 40 sample intents evaluated (`docs/eval-report.md`); real OpenRouter eval (`eval-openrouter.yml`) waits for merge to `main` (see `BLOCKERS.md`) |
 | Deterministic Safe-Cart Solver | Done | `app/solver.py` + `POST /api/solver` reports exact blocking constraints and safe alternatives |
-| Phase 3: Genie Split-Table | Not started | Waiting for explicit `start phase 3` command |
+| Phase 3: Genie Split-Table (Bonus) | Done | `/split` mobile two-phone UI, `/api/split/*`, exact paise splits (`equal`, `per_item`, `veg_nonveg` + synthetic 5% GST & ₹30 fee), shared-dish safety, approvals cleared on edits, UPI deep links (`requested` / `self_marked_paid`), `PHASE3_TESTING.md` |
 
 ## Quick Start (Local)
 
@@ -86,7 +86,7 @@ Full breakdown in [docs/eval-report.md](docs/eval-report.md).
 
 | Run Type | Model | Literal | Adjusted | Diet / Allergen / Injection Violations | Avg Tools | Avg Latency | Cost |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fake-model` | `deterministic-fake-v1` | **37/40 (92.5%)** | **40/40 (100.0%)** | **0 / 0 / 0** | 2.12 | 10.14 ms | $0.000000 |
+| `fake-model` | `deterministic-fake-v1` | **37/40 (92.5%)** | **40/40 (100.0%)** | **0 / 0 / 0** | 2.12 | 17.44 ms | $0.000000 |
 | `openrouter-real` | `openrouter/free` | *Pending manual `workflow_dispatch`* | — | — | — | — | Cap `$0.0` |
 
 > `fake-model` results measure the deterministic pipeline/guardrails/solver only and are **never** reported as real LLM results.

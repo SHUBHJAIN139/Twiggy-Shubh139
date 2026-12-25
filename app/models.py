@@ -329,3 +329,60 @@ class SolverRequest(BaseModel):
         if self.min_spice is not None and self.max_spice is not None and self.min_spice > self.max_spice:
             raise ValueError("min_spice must be <= max_spice.")
         return self
+
+
+SplitModeType = Literal["equal", "per_item", "veg_nonveg"]
+
+
+class CreateSplitTableRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    restaurant_id: str | None = Field(default=None, min_length=1, max_length=64)
+    split_mode: SplitModeType = "per_item"
+    host_upi_id: str = Field(min_length=3, max_length=130)
+    delivery_address: str | None = Field(default=None, min_length=1, max_length=240)
+    nickname: str | None = Field(default=None, min_length=1, max_length=160)
+    ttl_seconds: SafeInt = Field(default=7200, ge=60, le=86400)
+
+
+class JoinSplitTableRequest(BaseModel):
+    share_token: str = Field(min_length=1, max_length=128)
+    nickname: str = Field(min_length=1, max_length=240)
+    diet: DietType = "veg"
+    allergens: list[str] = Field(default_factory=list)
+
+
+class SplitAddItemRequest(BaseModel):
+    dish_id: str = Field(min_length=1, max_length=64)
+    quantity: SafeInt = Field(default=1, ge=1, le=20)
+    is_shared: bool = False
+    sharer_member_ids: list[str] | None = None
+    expected_version: SafeInt | None = Field(default=None, ge=1)
+
+
+class SplitUpdateModeRequest(BaseModel):
+    split_mode: SplitModeType
+    expected_version: SafeInt | None = Field(default=None, ge=1)
+
+
+class SplitUpdateMemberRequest(BaseModel):
+    diet: DietType | None = None
+    allergens: list[str] | None = None
+    expected_version: SafeInt | None = Field(default=None, ge=1)
+
+
+class SplitApproveRequest(BaseModel):
+    expected_version: SafeInt = Field(ge=1)
+
+
+class SplitPaymentRequest(BaseModel):
+    status: str = Field(min_length=1, max_length=40)
+    target_member_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class SplitPreviewRequest(BaseModel):
+    address: str | None = Field(default=None, min_length=1, max_length=240)
+
+
+class SplitPlaceRequest(BaseModel):
+    confirmation_id: str = Field(min_length=8, max_length=128)
+    second_confirmation: bool = False

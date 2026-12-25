@@ -50,9 +50,14 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## What Does Not Work / Pending
 
-- **Real-model OpenRouter eval:** Not yet executed locally (key is saved only in GitHub Actions Secrets). Run `.github/workflows/eval-openrouter.yml` via `workflow_dispatch` on GitHub to record real LLM numbers alongside `fake-model`.
-- **Live deployment URL:** Configs (`Dockerfile`, `render.yaml`, `railway.toml`) are ready, but no external hosting secrets have been connected yet.
-- **Phase 3 (Genie Split-Table):** Not started (awaiting `start phase 3`).
+- **Real-model OpenRouter eval:** Blocked only because GitHub Actions requires `eval-openrouter.yml` on the default branch (`main`) to trigger `workflow_dispatch`. Once merged to `main`, run the manual trigger command in [BLOCKERS.md](BLOCKERS.md). Never report `fake-model` numbers as real LLM output.
+- **Live deployment URL:** Configs (`Dockerfile`, `render.yaml`, `railway.toml`) are ready, awaiting Render/Railway connection (target uptime: **26 Jan 2027**).
+
+## Overnight Audit & Phase 3 Summary
+
+- **Pass 1 (Reviewer) & Pass 2 (Red-Team):** Found and reproduced real CRITICAL/HIGH bugs (`/mcp` `307` redirect, `OPTIONS /mcp/` `401`/`400`, `replace_cart=True` same-restaurant accumulation, eval profile loosening via `PUT /api/profile`, unanchored `APPROVAL_RE` & single `"yes confirm"` bypass, Turn-2 loss of tightened diet/allergens, JSON `bool` coercion, global allergen negation, `"not spicy"` -> `min_spice=3`, `cart_version`/superseded preview checks, spoofed `Host` bypass, `PRAGMA journal_mode=WAL` in `connect()`, `00:00-24:00` end-of-day, LIKE `%` wildcard, SSE buffering/write locks).
+- **Pass 3 (Fixer & Regression):** Fixed every single one on `phase-2` (`6015d26`), added 14 regression tests (`tests/test_audit_regressions.py`), re-verified **49/49 pytest**, `ruff` 0, `mypy` 0, live `smoke_mcp.py`, and all 3 GitHub Actions workflows green.
+- **Pass 5 (Phase 3 Builder — `Genie Split-Table`):** Implemented on branch `phase-3` with 11 dedicated Phase 3 tests (`tests/test_split_table.py`), mobile two-phone UI (`/split`), and [PHASE3_TESTING.md](PHASE3_TESTING.md). Total suite: **60/60 pytest**.
 
 ## Decisions Made
 

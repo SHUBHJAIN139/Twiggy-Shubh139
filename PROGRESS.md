@@ -52,3 +52,19 @@
 - Fixed ALL critical, high, and medium bugs found by Passes 1 & 2 (`/mcp` exact path w/o `307`, `OPTIONS` CORS preflight, Origin allowlist hardening, `is_error=True` + bounds on MCP tools, strict non-bool Pydantic validation, email/blank/lat/lng validation, eval user profile lock `403`, `model_fields_set` null clear, strict Bearer header regex, single-tx auth + `/api/auth/logout`, `PRAGMA journal_mode=WAL` once in `init_schema()`, `Decimal` `rupees_to_paise`, `00:00-24:00` end-of-day, naive UTC normalization, expanded allergen synonyms, `replace_cart=True` same-restaurant fix, `place_order` `cart_version` + `superseded` + live budget + session diet/allergens, `track_order` read-first locking, escaped SQL LIKE wildcards, monotonic persisted `session_diet`/`session_allergens`, anchored `APPROVAL_RE` + `REFUSAL_RE` + `awaiting_second_confirmation`, local-adjacency allergen parsing, spice negation, pure-injection refusal, unknown-allergen auto-add block, accurate `"make it <n>"` decrease, safe `swap`, DB-driven dish matching, SSE headers/threadpool).
 - Added 14 regression tests in `tests/test_audit_regressions.py`.
 - Verified: **49/49 pytest**, `ruff` 0 errors, `mypy` 0 errors (19 files), live `smoke_mcp.py` PASSED (`/mcp` + `/mcp/` + `OPTIONS`), 40-intent fake-model eval **37/40 literal (92.5%) / 40/40 adjusted (100.0%)**, **0/0/0 violations**.
+
+## Overnight Audit — Pass 4 (OpenRouter Check) Completed
+- Verified **audited `phase-2` (`6015d26`)** passed all 3 GitHub Actions workflows:
+  - CI (`51731032079`): `success`
+  - Eval (Fake Model) (`51731031980`): `success`
+  - Docker Check (`51731031794`): `success`
+- Attempted `gh workflow run eval-openrouter.yml --ref phase-2` (free-tier, `$0.0` cap, `max_intents=10`). GitHub Actions returned `HTTP 404: workflow eval-openrouter.yml not found on the default branch` because `workflow_dispatch` requires the workflow YAML on `main` (left untouched per policy). Logged exact manual step in `BLOCKERS.md` and proceeding without blocking.
+- Created branch **`phase-3`** from audited `phase-2` (`6015d26`) for **Genie Split-Table**.
+
+## Overnight Audit — Pass 5 (Phase 3 Builder: `Genie Split-Table`) Completed
+- Created `app/split_table.py`, `web/split.html`, `web/split.js`, `tests/test_split_table.py`, `PHASE3_TESTING.md`.
+- Updated `app/db.py` (`split_tables`, `split_members`, `split_items`), `app/models.py`, `app/main.py` (`/api/split/*` + `GET /split` + `X-Member-Token` CORS), `web/index.html` (`Split-Table` link).
+- Verified: **60/60 pytest**, `ruff` 0 errors, `mypy` 0 errors (20 files).
+
+## Overnight Audit — Pass 6 (Final QA) In Progress
+- Updated `README.md`, `REVIEW.md`, `DECISIONS.md`, `PROGRESS.md`; committing & pushing `phase-3` to verify GitHub Actions CI.

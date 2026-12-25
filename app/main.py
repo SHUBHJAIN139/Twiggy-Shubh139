@@ -30,19 +30,29 @@ from app.models import (
     AuthResponse,
     CancelOrderRequest,
     ChatMessageRequest,
+    CreateSplitTableRequest,
     DietType,
     EvalTokenRequest,
     EvalTokenResponse,
+    JoinSplitTableRequest,
     LoginRequest,
     PlaceOrderRequest,
     PreviewOrderRequest,
     ProfileUpdateRequest,
     SignupRequest,
     SolverRequest,
+    SplitAddItemRequest,
+    SplitApproveRequest,
+    SplitPaymentRequest,
+    SplitPlaceRequest,
+    SplitPreviewRequest,
+    SplitUpdateMemberRequest,
+    SplitUpdateModeRequest,
     UserProfile,
 )
 from app.seed import ensure_seeded
 from app.solver import SafeCartSolver
+from app.split_table import SplitTableError, SplitTableService
 
 load_dotenv()
 
@@ -74,6 +84,7 @@ def create_app(
     commerce = CommerceService(db, cfg, clock=clock)
     solver = SafeCartSolver(db, clock=clock)
     agent = GenieAgent(db, commerce, solver, cfg, clock=clock, llm_client=llm_client)
+    split_tables = SplitTableService(db, cfg, clock=clock)
     mcp_server, _raw_mcp_app, mcp_asgi = build_mcp_asgi_app(commerce, auth_service, cfg)
 
     @asynccontextmanager
@@ -99,6 +110,7 @@ def create_app(
             "Mcp-Session-Id",
             "Last-Event-ID",
             "MCP-Protocol-Version",
+            "X-Member-Token",
         ],
         expose_headers=["Mcp-Session-Id", "MCP-Protocol-Version"],
     )
@@ -127,6 +139,13 @@ def create_app(
             status_code=exc.status_code,
         )
 
+    @app.exception_handler(SplitTableError)
+    async def _handle_split_error(_req: Request, exc: SplitTableError) -> JSONResponse:
+        return JSONResponse(
+            {"error": exc.code, "message": exc.message, "details": exc.details},
+            status_code=exc.status_code,
+        )
+
     def current_user(authorization: str | None = Header(default=None)) -> UserProfile:
         return auth_service.authenticate_bearer(authorization)
 
@@ -137,6 +156,7 @@ def create_app(
     app.state.commerce = commerce
     app.state.solver = solver
     app.state.agent = agent
+    app.state.split_tables = split_tables
     app.state.mcp_server = mcp_server
 
     # --- Health ---
@@ -372,6 +392,187 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    # --- Genie Split-Table REST API ---
+    @app.post("/api/split/tables", status_code=201)
+    def create_split_table(
+        req: CreateSplitTableRequest,
+        user: UserProfile = Depends(current_user),
+    ) -> dict[str, Any]:
+        return split_tables.create_table(
+            user,
+            title=req.title,
+            restaurant_id=req.restaurant_id,
+            split_mode=req.split_mode,
+            host_upi_id=req.host_upi_id,
+            delivery_address=req.delivery_address,
+            nickname=req.nickname,
+            ttl_seconds=req.ttl_seconds,
+        )
+
+    @app.post("/api/split/join")
+    def join_split_table(req: JoinSplitTableRequest) -> dict[str, Any]:
+        return split_tables.join_table(
+            share_token=req.share_token,
+            nickname=req.nickname,
+            diet=req.diet,
+            allergens=req.allergens,
+        )
+
+    @app.get("/api/split/tables/{table_id}")
+    def get_split_table(
+        table_id: str,
+        share_token: str | None = Query(default=None),
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        host_user: UserProfile | None = None
+        if not x_member_token and authorization:
+            host_user = auth_service.authenticate_bearer(authorization)
+        return split_tables.get_table(
+            table_id,
+            member_token=x_member_token,
+            host_user=host_user,
+            share_token=share_token,
+        )
+
+    @app.get("/api/split/tables/{table_id}/menu")
+    def get_split_table_menu(
+        table_id: str,
+        restaurant_id: str | None = Query(default=None),
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        host_user: UserProfile | None = None
+        if not x_member_token and authorization:
+            host_user = auth_service.authenticate_bearer(authorization)
+        return split_tables.get_table_menu(
+            table_id,
+            member_token=x_member_token,
+            host_user=host_user,
+            restaurant_id=restaurant_id,
+        )
+
+    @app.post("/api/split/tables/{table_id}/items", status_code=201)
+    def add_split_item(
+        table_id: str,
+        req: SplitAddItemRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.add_item(
+            table_id,
+            x_member_token or "",
+            dish_id=req.dish_id,
+            quantity=req.quantity,
+            is_shared=req.is_shared,
+            sharer_member_ids=req.sharer_member_ids,
+            expected_version=req.expected_version,
+        )
+
+    @app.delete("/api/split/tables/{table_id}/items/{item_id}")
+    def remove_split_item(
+        table_id: str,
+        item_id: str,
+        expected_version: int | None = Query(default=None, ge=1),
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.remove_item(
+            table_id,
+            x_member_token or "",
+            item_id,
+            expected_version=expected_version,
+        )
+
+    @app.patch("/api/split/tables/{table_id}/mode")
+    def update_split_mode(
+        table_id: str,
+        req: SplitUpdateModeRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.update_split_mode(
+            table_id,
+            x_member_token or "",
+            req.split_mode,
+            expected_version=req.expected_version,
+        )
+
+    @app.patch("/api/split/tables/{table_id}/me")
+    def update_split_member(
+        table_id: str,
+        req: SplitUpdateMemberRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.update_member_diet(
+            table_id,
+            x_member_token or "",
+            diet=req.diet,
+            allergens=req.allergens,
+            expected_version=req.expected_version,
+        )
+
+    @app.post("/api/split/tables/{table_id}/leave")
+    def leave_split_table(
+        table_id: str,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.leave_table(table_id, x_member_token or "")
+
+    @app.post("/api/split/tables/{table_id}/cancel")
+    def cancel_split_table(
+        table_id: str,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.cancel_table(table_id, x_member_token or "")
+
+    @app.post("/api/split/tables/{table_id}/approve")
+    def approve_split_share(
+        table_id: str,
+        req: SplitApproveRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.approve_share(
+            table_id,
+            x_member_token or "",
+            expected_version=req.expected_version,
+        )
+
+    @app.post("/api/split/tables/{table_id}/payments")
+    def mark_split_payment(
+        table_id: str,
+        req: SplitPaymentRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.mark_payment(
+            table_id,
+            x_member_token or "",
+            status=req.status,
+            target_member_id=req.target_member_id,
+        )
+
+    @app.post("/api/split/tables/{table_id}/preview")
+    def preview_split_order(
+        table_id: str,
+        req: SplitPreviewRequest | None = None,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.preview_table_order(
+            table_id,
+            x_member_token or "",
+            address=req.address if req else None,
+        )
+
+    @app.post("/api/split/tables/{table_id}/place")
+    def place_split_order(
+        table_id: str,
+        req: SplitPlaceRequest,
+        x_member_token: str | None = Header(default=None, alias="X-Member-Token"),
+    ) -> dict[str, Any]:
+        return split_tables.place_table_order(
+            table_id,
+            x_member_token or "",
+            confirmation_id=req.confirmation_id,
+            second_confirmation=req.second_confirmation,
+        )
+
     # --- Mount Remote Streamable HTTP MCP Server at /mcp AND /mcp/ (no 307 redirect!) ---
     app.router.routes.append(
         Route(
@@ -391,6 +592,10 @@ def create_app(
         @app.get("/", include_in_schema=False)
         def index() -> FileResponse:
             return FileResponse(str(web_dir / "index.html"))
+
+        @app.get("/split", include_in_schema=False)
+        def split_page() -> FileResponse:
+            return FileResponse(str(web_dir / "split.html"))
 
     # Note: prevent unused import error
     _ = HTTPException

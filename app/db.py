@@ -136,6 +136,57 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (session_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS split_tables (
+    table_id TEXT PRIMARY KEY,
+    share_token_hash TEXT UNIQUE NOT NULL,
+    host_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    restaurant_id TEXT REFERENCES restaurants(id),
+    title TEXT NOT NULL,
+    split_mode TEXT NOT NULL CHECK (split_mode IN ('equal', 'per_item', 'veg_nonveg')),
+    host_upi_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL CHECK (status IN ('OPEN', 'PREVIEWED', 'PLACED', 'EXPIRED', 'CANCELLED')),
+    delivery_address TEXT NOT NULL,
+    pending_confirmation_id TEXT,
+    preview_state_hash TEXT,
+    preview_expires_at TEXT,
+    requires_second_confirmation INTEGER NOT NULL DEFAULT 0,
+    placed_order_id TEXT REFERENCES orders(order_id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS split_members (
+    member_id TEXT PRIMARY KEY,
+    table_id TEXT NOT NULL REFERENCES split_tables(table_id) ON DELETE CASCADE,
+    user_id TEXT REFERENCES users(user_id) ON DELETE SET NULL,
+    member_token_hash TEXT UNIQUE NOT NULL,
+    nickname TEXT NOT NULL,
+    is_host INTEGER NOT NULL DEFAULT 0,
+    diet TEXT NOT NULL DEFAULT 'nonveg' CHECK (diet IN ('veg', 'jain', 'eggetarian', 'nonveg')),
+    allergens_json TEXT NOT NULL DEFAULT '[]',
+    approved_version INTEGER,
+    payment_status TEXT NOT NULL DEFAULT 'requested' CHECK (payment_status IN ('requested', 'self_marked_paid')),
+    joined_at TEXT NOT NULL,
+    left_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS split_items (
+    item_id TEXT PRIMARY KEY,
+    table_id TEXT NOT NULL REFERENCES split_tables(table_id) ON DELETE CASCADE,
+    dish_id TEXT NOT NULL REFERENCES dishes(id),
+    added_by_member_id TEXT NOT NULL REFERENCES split_members(member_id),
+    quantity INTEGER NOT NULL CHECK (quantity >= 1 AND quantity <= 20),
+    is_shared INTEGER NOT NULL DEFAULT 0,
+    sharer_member_ids_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_split_tables_host ON split_tables(host_user_id);
+CREATE INDEX IF NOT EXISTS idx_split_members_table ON split_members(table_id);
+CREATE INDEX IF NOT EXISTS idx_split_items_table ON split_items(table_id);
 """
 
 

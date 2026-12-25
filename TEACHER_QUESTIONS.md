@@ -22,4 +22,5 @@
 
 - **Real OpenRouter 40-intent eval:** Key lives only in GitHub Actions Secrets (`eval-openrouter.yml` is manual `workflow_dispatch`). *My guess:* `openrouter/free` may hit 429 rate limits on 25–40 back-to-back tool-calling turns. *What to ask:* Is a 25-intent real-model run with honest rate-limit stats enough if free-tier throttles?
 - **Live deployment hosting & SQLite persistence:** No deploy tokens connected yet; target uptime is **26 Jan 2027**. *My guess:* Render free tier sleeps and resets ephemeral disk on redeploy (catalog auto-seeds, orders reset). *What to ask:* Should we attach a persistent disk / Neon Postgres before final submission?
+- **Exact Phase 3 Split-Table hooks:** `app/split_table.py:1591` (`preview_table_order`), `app/split_table.py:1717` (`place_table_order`).
 - **Dataset open-hours nuance at night:** *My guess:* Strict `is_open AND open_hours` is safer. *What to ask:* Confirm whether Round 2 grader tests `add_to_cart D0001` at arbitrary IST hours.

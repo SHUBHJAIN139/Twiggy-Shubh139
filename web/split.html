@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Genie Split-Table — Safe Group Ordering</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .split-wrap { max-width: 1080px; margin: 0 auto; padding: 16px; }
+    .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+    .field input, .field select {
+      padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; color: var(--text); background: #fff;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .row > * { flex-shrink: 0; }
+    .grow { flex: 1; min-width: 140px; }
+    .banner {
+      padding: 10px 12px; border-radius: 10px; font-size: 13px; margin-bottom: 12px;
+      border: 1px solid var(--border); background: #eef1f6;
+    }
+    .banner.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: #f3c499; }
+    .banner.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: #bbf7d0; }
+    .banner.err { background: #fef3f2; color: var(--danger); border-color: #fecdca; }
+    .card-item {
+      border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 8px;
+      background: #fff;
+    }
+    .card-item.unsafe { background: #fef3f2; border-color: #fecdca; opacity: 0.9; }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+    .tag {
+      display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px;
+      background: #eef1f6; color: var(--text); font-weight: 600; margin-right: 4px;
+    }
+    .tag.veg { background: #dcfce7; color: #166534; }
+    .tag.jain { background: #e0f2fe; color: #075985; }
+    .tag.egg { background: #fef9c3; color: #854d0e; }
+    .tag.nonveg { background: #fee2e2; color: #991b1b; }
+    .tag.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .tag.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .share-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .share-table th, .share-table td {
+      text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: top;
+    }
+    .share-table th { font-size: 11px; text-transform: uppercase; color: var(--muted); }
+    .table-scroll { overflow-x: auto; }
+    .upi-link {
+      display: inline-block; text-decoration: none; font-size: 12px; padding: 5px 9px;
+      border-radius: 8px; background: #1d4ed8; color: #fff; font-weight: 600; margin-top: 4px;
+    }
+    .divider { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+    .small { font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">T</span>
+      <div>
+        <h1>Genie Split-Table</h1>
+        <p class="subtitle">Multi-person safe ordering · synthetic 5% GST + ₹30 flat fee</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <a href="/" class="btn btn-secondary" style="text-decoration:none;">← Genie Chat</a>
+      <span id="roleBadge" class="badge">Not joined</span>
+      <button id="resetSessionBtn" class="btn btn-ghost" type="button">Reset</button>
+    </div>
+  </header>
+
+  <main class="split-wrap">
+    <div id="statusBanner" class="banner hidden" role="status" aria-live="polite"></div>
+
+    <!-- Landing: Host Create / Guest Join -->
+    <section id="setupSection" class="split-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Host: Create Split-Table</h2>
+          <span class="tag ok">Phone A</span>
+        </div>
+        <div id="hostAuthBox">
+          <p class="small">Sign in quickly as a guest host (or uses your saved Twiggy session token).</p>
+          <div class="field">
+            <label for="hostCity">City</label>
+            <select id="hostCity">
+              <option>Bengaluru</option>
+              <option>Mumbai</option>
+              <option>Delhi</option>
+              <option>Hyderabad</option>
+              <option>Chennai</option>
+              <option>Pune</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="field grow">
+              <label for="hostDiet">Your Diet</label>
+              <select id="hostDiet">
+                <option value="veg">veg</option>
+                <option value="jain">jain</option>
+                <option value="eggetarian">eggetarian</option>
+                <option value="nonveg">nonveg</option>
+              </select>
+            </div>
+            <div class="field grow">
+              <label for="hostAllergens">Your Allergens</label>
+              <input id="hostAllergens" type="text" placeholder="peanut, dairy" />
+            </div>
+          </div>
+          <button id="hostStartBtn" class="btn btn-secondary" type="button">Start Host Session & Load Restaurants</button>
+          <hr class="divider" />
+        </div>
+
+        <form id="createForm">
+          <div class="field">
+            <label for="tableTitle">Table Name</label>
+            <input id="tableTitle" type="text" placeholder="Friday Hostel Dinner" value="Friday Dinner" required />
+          </div>
+          <div class="field">
+            <label for="hostNickname">Host Nickname</label>
+            <input id="hostNickname" type="text" placeholder="Aarav" value="Host" maxlength="40" required />
+          </div>
+          <div class="field">
+            <label for="hostUpi">Host UPI ID (for payment request deep links)</label>
+            <input id="hostUpi" type="text" placeholder="host@upi" value="host@upi" required />
+          </div>
+          <div class="row">
+            <div class="field grow">
+              <label for="splitMode">Split Mode</label>
+              <select id="splitMode">
+                <option value="per_item">Per Item (exact shares)</option>
+                <option value="equal">Equal (all members)</option>
+                <option value="veg_nonveg">Veg vs Non-Veg/Egg</option>
+              </select>
+            </div>
+            <div class="field grow">
+              <label for="hostRestaurant">Restaurant (optional)</label>
+              <select id="hostRestaurant">
+                <option value="">Choose on first dish</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="hostAddress">Delivery Address</label>
+            <input id="hostAddress" type="text" placeholder="Hostel Block B, Bengaluru" value="City Center" />
+          </div>
+          <button id="createTableBtn" class="btn btn-primary" type="submit">Create Split-Table</button>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Guest: Join via Share Link</h2>
+          <span class="tag warn">Phone B</span>
+        </div>
+        <form id="joinForm">
+          <div class="field">
+            <label for="joinToken">Share Token (auto-filled from ?token=...)</label>
+            <input id="joinToken" type="text" placeholder="st_..." required />
+          </div>
+          <div class="field">
+            <label for="joinNickname">Your Nickname (max 40 chars)</label>
+            <input id="joinNickname" type="text" placeholder="Priya" maxlength="40" required />
+          </div>
+          <div class="row">
+            <div class="field grow">
+              <label for="joinDiet">Your Diet</label>
+              <select id="joinDiet">
+                <option value="veg">veg</option>
+                <option value="jain">jain</option>
+                <option value="eggetarian">eggetarian</option>
+                <option value="nonveg">nonveg</option>
+              </select>
+            </div>
+            <div class="field grow">
+              <label for="joinAllergens">Allergens (comma-separated)</label>
+              <input id="joinAllergens" type="text" placeholder="dairy, peanut" />
+            </div>
+          </div>
+          <button id="joinTableBtn" class="btn btn-primary" type="submit">Join Table</button>
+        </form>
+        <p class="small">Joining a table with existing shared dishes automatically excludes you from any dish that violates your diet or allergens.</p>
+      </div>
+    </section>
+
+    <!-- Active Table View -->
+    <section id="tableSection" class="hidden">
+      <div class="panel">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h2 id="activeTitle" style="margin:0;">Table</h2>
+            <div id="activeMeta" class="meta"></div>
+          </div>
+          <div class="row">
+            <span id="statusPill" class="pill">OPEN</span>
+            <span id="versionPill" class="badge">v1</span>
+            <button id="refreshBtn" class="btn btn-secondary" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div id="shareBox" class="hidden" style="margin-top:10px;">
+          <div class="small">Share link for Phone B (token shown once at creation):</div>
+          <div class="row" style="margin-top:4px;">
+            <input id="shareUrlInput" type="text" readonly class="mono grow" style="padding:7px 9px;border:1px solid var(--border);border-radius:8px;" />
+            <button id="copyShareBtn" class="btn btn-secondary" type="button">Copy Link</button>
+          </div>
+        </div>
+
+        <div id="excludedWarning" class="banner warn hidden" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="split-grid">
+        <!-- Menu & Add Item -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Menu & Add Dishes</h2>
+            <span id="restLabel" class="small"></span>
+          </div>
+          <div id="restaurantPickerWrap" class="hidden">
+            <div class="field">
+              <label for="dishRestSelect">Pick Restaurant</label>
+              <select id="dishRestSelect"></select>
+            </div>
+            <button id="loadMenuBtn" class="btn btn-secondary" type="button">Load Menu</button>
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <label class="small" style="display:flex;align-items:center;gap:6px;">
+              <input id="sharedToggle" type="checkbox" /> Share dish with selected sharers
+            </label>
+          </div>
+          <div id="sharerChecks" class="hidden" style="margin-bottom:10px;"></div>
+          <div id="menuList" style="max-height:420px;overflow-y:auto;"></div>
+        </div>
+
+        <!-- Cart Items & Approvals -->
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Table Cart & Approvals</h2>
+            <div id="hostModeWrap" class="hidden">
+              <select id="liveSplitMode" aria-label="Split Mode" style="padding:4px 8px;border:1px solid var(--border);border-radius:8px;font-size:12px;">
+                <option value="per_item">per_item</option>
+                <option value="equal">equal</option>
+                <option value="veg_nonveg">veg_nonveg</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="itemsList"></div>
+          <hr class="divider" />
+
+          <div id="totalsBox" class="small"></div>
+          <div id="bucketsBox" class="small hidden" style="margin-top:6px;"></div>
+
+          <div class="row" style="margin-top:12px;">
+            <button id="approveShareBtn" class="btn btn-primary" type="button">Approve My Share</button>
+            <button id="leaveTableBtn" class="btn btn-ghost hidden" type="button">Leave Table</button>
+          </div>
+
+          <div id="hostActionsBox" class="hidden" style="margin-top:12px;">
+            <hr class="divider" />
+            <div class="small" style="margin-bottom:6px;"><strong>Host Checkout Controls</strong></div>
+            <div class="row">
+              <button id="previewOrderBtn" class="btn btn-secondary" type="button">Preview Group Order</button>
+              <button id="placeOrderBtn" class="btn btn-primary hidden" type="button">Place Group Order</button>
+              <button id="secondConfirmBtn" class="btn btn-danger hidden" type="button">Confirm Again (&gt; ₹2,000)</button>
+            </div>
+            <div id="previewInfo" class="banner warn hidden" style="margin-top:8px;"></div>
+          </div>
+
+          <div id="placedOrderBox" class="banner ok hidden" style="margin-top:12px;"></div>
+        </div>
+      </div>
+
+      <!-- Per-member exact split breakdown & UPI -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Exact Split & UPI Payment Requests</h2>
+          <span class="tag warn">Self-reported only · never verified</span>
+        </div>
+        <div class="table-scroll">
+          <table class="share-table">
+            <thead>
+              <tr>
+                <th>Member</th>
+                <th>Safety</th>
+                <th>Sub / GST / Fee</th>
+                <th>Total</th>
+                <th>Approval</th>
+                <th>UPI Payment</th>
+              </tr>
+            </thead>
+            <tbody id="membersBody"></tbody>
+          </table>
+        </div>
+        <p id="invariantCheck" class="small" style="margin-top:8px;"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/split.js"></script>
+</body>
+</html>
