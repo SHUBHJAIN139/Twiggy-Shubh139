@@ -1,7 +1,7 @@
 # Progress Log (`PROGRESS.md`)
 
-- **Branch:** `phase-2` (branched from bootstrapped `main` commit `f57dbc6`)
-- **Current Phase:** Phase 2 **Complete (ready for final push & CI verification)**
+- **Branch:** **`phase-3`** (branched from audited `phase-2` `6015d26`; `main` untouched at `f57dbc6`)
+- **Current Phase:** **Phase 3 (`Genie Split-Table`) audited, fixed, and verified locally (70/70 pytest)**
 
 ## Completed Steps
 - [x] Bootstrapped `main` with `.gitignore` and placeholder `README.md` (`f57dbc6`).
@@ -20,9 +20,8 @@
 - [x] Wrote `README.md`, `ARCHITECTURE.md`, `REVIEW.md`, `TEACHER_QUESTIONS.md`, `DECISIONS.md`, `BLOCKERS.md`.
 
 ## Remaining (User / External)
-- [ ] Trigger `.github/workflows/eval-openrouter.yml` manually on GitHub for real OpenRouter eval metrics.
-- [ ] Connect Render or Railway to publish live link (uptime target: 26 Jan 2027).
-- [ ] Reply `start phase 3` if you want Genie Split-Table built next.
+- [ ] Merge to `main` when ready to trigger `.github/workflows/eval-openrouter.yml` manually on GitHub for real OpenRouter eval metrics (see `BLOCKERS.md`).
+- [ ] Connect Render or Railway to publish live link (uptime target: **26 Jan 2027**, deadline **27 Dec 2026, 11:59 PM IST**).
 
 ## Overnight Audit — Pass 1 (Reviewer Agent) Completed
 - Found **5 CRITICAL**, **9 HIGH**, **8 MEDIUM**, and **6 LOW** real bugs (see full findings in conversation log; fixing in Pass 3 after Red-Team Pass 2).
@@ -68,3 +67,33 @@
 
 ## Overnight Audit — Pass 6 (Final QA) In Progress
 - Updated `README.md`, `REVIEW.md`, `DECISIONS.md`, `PROGRESS.md`; committing & pushing `phase-3` to verify GitHub Actions CI.
+
+## Phase 3 Audit — Pass 1 (Reviewer Agent) Completed
+- Found **5 HIGH**, **8 MEDIUM**, and **3 LOW** real bugs in `app/split_table.py` & `web/split.js`:
+  - HIGH #1: `preview_table_order` silently changes `delivery_address` without clearing approvals.
+  - HIGH #2: Host bypasses diet/allergen monotonicity via `PATCH /api/split/tables/{id}/me`.
+  - HIGH #3: Departed members retain full private read access (`require_active=False`).
+  - HIGH #4: `web/split.js` `ensureHostSession()` silently reuses stale/mismatched `localStorage.twiggy_token`.
+  - HIGH #5: `payment_status='self_marked_paid'` persists across cart version bumps.
+  - MEDIUM: `mark_payment` ignores `CANCELLED`/`EXPIRED`/empty status; unknown allergens dropped in UI; Unicode BiDi/ZWSP bypasses `sanitize_nickname` & `INJECTION_PATTERNS`; blank `hostNickname` -> HTTP 422; host lockout on cleared `sessionStorage`; `web/split.js` state/error/version bugs.
+- Exact paise invariants, cross-table token isolation, UPI regex encoding, and zero `innerHTML` verified clean.
+
+## Phase 3 Audit — Pass 2 (Red-Team Agent) Completed
+- Reproduced all 5 Pass-1 HIGH bugs live AND caught **NEW HIGH exploit**: guest can force a shared item (`qty=20`, `₹4,713`) solely onto the host via `is_shared=True, sharer_member_ids=[host_id]`.
+- Also reproduced: Unicode BiDi/ZWSP bypass in `sanitize_nickname` & `delivery_address`; `mark_payment` allowed on `CANCELLED`/`EXPIRED`/empty/₹0; `/menu` ignoring expiry & tightened host diet; Python `expected_version=True`/blank `nickname`/invalid `diet` crash; `second_confirmation` coercing `"true"`/`1`.
+- Verified **BLOCKED / PASS**: cross-table token reuse (12/12 endpoints `403`), `mark_payment` spoofing/`"verified"`, 8-thread concurrent stress test (`1` order, exact paise sum), split engine math stress (1p, 3/5/7, zero-item, overlapping veg/egg/nonveg), all `preview -> mutate -> place` guards, UPI parameter injection, and `join` unsafe shared exclusions.
+
+## Phase 3 Audit — Pass 3 (Fixer & Regression Agent) Completed
+- Fixed all **5 HIGH**, **MEDIUM**, and **LOW** findings:
+  - `preview_table_order` address change clears member approvals and bumps version (`409` on stale confirmation).
+  - Host diet/allergen monotonicity enforced via `PATCH /api/split/tables/{id}/me` (tighten-only).
+  - Departed members blocked (`403`) on all private read/mutation endpoints.
+  - `payment_status` resets to `requested` whenever table cart version bumps.
+  - Non-host guests cannot force a single-sharer shared item onto the host or another member.
+  - Unicode `Cf` BiDi/ZWSP stripped prior to `sanitize_nickname`, `delivery_address` sanitization, and `INJECTION_PATTERNS` checks.
+  - `mark_payment` lifecycle guard (`CANCELLED`/`EXPIRED`/empty/₹0 blocked), `/menu` expiry & host tightened diet check, `StrictBool` enforcement on `second_confirmation`, and `POST /api/split/tables/{id}/host-token` Bearer recovery endpoint.
+  - `web/split.js` stale `twiggy_token`, unknown allergen, state/error, and version handling fixes.
+- Added 9 regression tests -> **70/70 pytest**, `ruff` **0 errors**, `mypy` **0 errors (20 files)**.
+
+## Phase 3 Audit — Pass 4 (Docs Agent) Completed
+- Updated `PROGRESS.md`, `REVIEW.md`, `README.md`, and `DECISIONS.md` to reflect Phase 3 audit completion and **70/70 pytest** verification.

@@ -426,7 +426,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         host_user: UserProfile | None = None
-        if not x_member_token and authorization:
+        if x_member_token is None and authorization:
             host_user = auth_service.authenticate_bearer(authorization)
         return split_tables.get_table(
             table_id,
@@ -434,6 +434,13 @@ def create_app(
             host_user=host_user,
             share_token=share_token,
         )
+
+    @app.post("/api/split/tables/{table_id}/host-token")
+    def reissue_split_host_token(
+        table_id: str,
+        user: UserProfile = Depends(current_user),
+    ) -> dict[str, Any]:
+        return split_tables.reissue_host_member_token(table_id, user)
 
     @app.get("/api/split/tables/{table_id}/menu")
     def get_split_table_menu(
@@ -443,7 +450,7 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         host_user: UserProfile | None = None
-        if not x_member_token and authorization:
+        if x_member_token is None and authorization:
             host_user = auth_service.authenticate_bearer(authorization)
         return split_tables.get_table_menu(
             table_id,

@@ -7,12 +7,17 @@ const HOST_TOKEN_KEY = "twiggy_token";
 
 const state = {
   bearerToken: localStorage.getItem(HOST_TOKEN_KEY) || "",
+  hostProfileKey: "",
   memberToken: "",
   tableId: "",
   isHost: false,
   shareUrl: "",
   confirmationId: "",
   requiresSecondConfirmation: false,
+  excludedWarningText: "",
+  uncheckableAllergens: [],
+  knownSharerIds: new Set(),
+  checkedSharerIds: new Set(),
   lastTable: null,
   restaurants: [],
 };
@@ -54,6 +59,8 @@ function saveState() {
       shareUrl: state.shareUrl,
       confirmationId: state.confirmationId,
       requiresSecondConfirmation: state.requiresSecondConfirmation,
+      excludedWarningText: state.excludedWarningText,
+      uncheckableAllergens: state.uncheckableAllergens,
     })
   );
 }
@@ -69,8 +76,28 @@ function loadState() {
     state.shareUrl = saved.shareUrl || "";
     state.confirmationId = saved.confirmationId || "";
     state.requiresSecondConfirmation = Boolean(saved.requiresSecondConfirmation);
+    state.excludedWarningText = saved.excludedWarningText || "";
+    state.uncheckableAllergens = Array.isArray(saved.uncheckableAllergens) ? saved.uncheckableAllergens : [];
   } catch {
     // ignore corrupt storage
+  }
+}
+
+function renderExcludedWarning() {
+  const warnBox = document.getElementById("excludedWarning");
+  const parts = [];
+  if (state.excludedWarningText) parts.push(state.excludedWarningText);
+  if (state.uncheckableAllergens && state.uncheckableAllergens.length) {
+    parts.push(
+      `Warning — uncheckable allergen(s) not tracked in dataset: ${state.uncheckableAllergens.join(", ")}. Please verify ingredients manually.`
+    );
+  }
+  if (parts.length) {
+    warnBox.classList.remove("hidden");
+    warnBox.textContent = parts.join(" | ");
+  } else {
+    warnBox.classList.add("hidden");
+    warnBox.textContent = "";
   }
 }
 
@@ -121,32 +148,65 @@ function parseAllergens(raw) {
     .filter(Boolean);
 }
 
+function getHostProfileInput() {
+  const city = document.getElementById("hostCity").value;
+  const diet = document.getElementById("hostDiet").value;
+  const allergens = parseAllergens(document.getElementById("hostAllergens").value).sort();
+  const key = JSON.stringify({ city, diet, allergens });
+  return { city, diet, allergens, key };
+}
+
+async function mintHostToken(profile) {
+  const data = await apiFetch("/api/eval/token", {
+    method: "POST",
+    body: { city: profile.city, diet: profile.diet, allergens: profile.allergens, budget: 5000 },
+  });
+  state.bearerToken = data.token;
+  state.hostProfileKey = profile.key;
+  localStorage.setItem(HOST_TOKEN_KEY, state.bearerToken);
+}
+
 async function ensureHostSession() {
-  if (!state.bearerToken) {
-    const city = document.getElementById("hostCity").value;
-    const diet = document.getElementById("hostDiet").value;
-    const allergens = parseAllergens(document.getElementById("hostAllergens").value);
-    const data = await apiFetch("/api/eval/token", {
-      method: "POST",
-      body: { city, diet, allergens, budget: 5000 },
-    });
-    state.bearerToken = data.token;
-    localStorage.setItem(HOST_TOKEN_KEY, state.bearerToken);
+  const profile = getHostProfileInput();
+  if (!state.bearerToken || (state.hostProfileKey && state.hostProfileKey !== profile.key)) {
+    await mintHostToken(profile);
   }
-  const restData = await apiFetch("/api/restaurants", { useBearer: true });
+  let restData;
+  try {
+    restData = await apiFetch("/api/restaurants", { useBearer: true });
+  } catch (err) {
+    if (err.status === 401) {
+      localStorage.removeItem(HOST_TOKEN_KEY);
+      state.bearerToken = "";
+      await mintHostToken(profile);
+      restData = await apiFetch("/api/restaurants", { useBearer: true });
+    } else {
+      throw err;
+    }
+  }
+  state.hostProfileKey = profile.key;
   state.restaurants = restData.restaurants || [];
   const sel = document.getElementById("hostRestaurant");
+  const prevVal = sel.value;
   clearNode(sel);
   sel.appendChild(el("option", { value: "" }, "Choose on first dish"));
   for (const r of state.restaurants) {
     const label = `${r.name} (${r.city})${r.is_open_now ? "" : " [CLOSED]"}`;
     sel.appendChild(el("option", { value: r.id }, label));
   }
+  if (prevVal && state.restaurants.some((r) => r.id === prevVal)) {
+    sel.value = prevVal;
+  }
   showBanner(`Host session ready. Loaded ${state.restaurants.length} restaurants.`, "ok");
 }
 
 function renderSharerChecks(table) {
   const wrap = document.getElementById("sharerChecks");
+  const existingCbs = wrap.querySelectorAll('input[data-sharer-cb="1"]');
+  if (existingCbs.length) {
+    state.checkedSharerIds = new Set([...existingCbs].filter((cb) => cb.checked).map((cb) => cb.value));
+    for (const cb of existingCbs) state.knownSharerIds.add(cb.value);
+  }
   const isShared = document.getElementById("sharedToggle").checked;
   if (!isShared) {
     wrap.classList.add("hidden");
@@ -156,14 +216,25 @@ function renderSharerChecks(table) {
   clearNode(wrap);
   wrap.appendChild(el("div", { className: "small" }, "Select sharers (all selected must pass safety):"));
   const row = el("div", { className: "row", style: "margin-top:4px;" });
+  const isClosed = ["PLACED", "CANCELLED", "EXPIRED"].includes(table.status);
   for (const m of table.members) {
+    const isChecked = state.knownSharerIds.has(m.member_id)
+      ? state.checkedSharerIds.has(m.member_id)
+      : true;
+    state.knownSharerIds.add(m.member_id);
+    if (isChecked) state.checkedSharerIds.add(m.member_id);
     const lbl = el("label", { className: "tag", style: "cursor:pointer;" });
     const cb = el("input", {
       type: "checkbox",
       value: m.member_id,
-      checked: true,
+      checked: isChecked,
+      disabled: isClosed,
       dataset: { sharerCb: "1" },
       style: "margin-right:4px;",
+    });
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.checkedSharerIds.add(m.member_id);
+      else state.checkedSharerIds.delete(m.member_id);
     });
     lbl.appendChild(cb);
     lbl.appendChild(document.createTextNode(m.nickname));
@@ -196,13 +267,21 @@ function renderTable(table) {
     ? `${table.restaurant.name} (${table.restaurant.is_open_now ? "Open" : "Closed"})`
     : "No restaurant locked yet";
 
-  // Host controls
+  // Host controls & closed-table disabling
+  const isClosed = ["PLACED", "CANCELLED", "EXPIRED"].includes(table.status);
   const hostModeWrap = document.getElementById("hostModeWrap");
   const hostActionsBox = document.getElementById("hostActionsBox");
   const leaveBtn = document.getElementById("leaveTableBtn");
+  const liveSplitMode = document.getElementById("liveSplitMode");
+  const approveShareBtn = document.getElementById("approveShareBtn");
+  const previewOrderBtn = document.getElementById("previewOrderBtn");
+  approveShareBtn.disabled = isClosed;
+  leaveBtn.disabled = isClosed;
+  previewOrderBtn.disabled = isClosed;
+  liveSplitMode.disabled = isClosed;
   if (state.isHost) {
     hostModeWrap.classList.remove("hidden");
-    document.getElementById("liveSplitMode").value = table.split_mode;
+    liveSplitMode.value = table.split_mode;
     hostActionsBox.classList.remove("hidden");
     leaveBtn.classList.add("hidden");
   } else {
@@ -210,6 +289,7 @@ function renderTable(table) {
     hostActionsBox.classList.add("hidden");
     leaveBtn.classList.remove("hidden");
   }
+  renderExcludedWarning();
 
   // Clear preview UI if table returned to OPEN
   if (table.status !== "PREVIEWED") {
@@ -266,8 +346,7 @@ function renderTable(table) {
 
       const myMember = table.members.find((m) => m.is_me);
       const canRemove =
-        table.status !== "PLACED" &&
-        table.status !== "CANCELLED" &&
+        !isClosed &&
         (state.isHost || (myMember && it.added_by_member_id === myMember.member_id));
       if (canRemove) {
         const rm = el("button", { className: "btn btn-ghost", type: "button", style: "margin-top:4px;" }, "Remove");
@@ -343,30 +422,32 @@ function renderTable(table) {
     tdPay.appendChild(
       el("span", { className: m.payment_status === "self_marked_paid" ? "tag ok" : "tag warn" }, statusLabel)
     );
-    if (m.upi_deep_link && sh.total_paise > 0) {
+    const canShowPayment =
+      !["CANCELLED", "EXPIRED"].includes(table.status) && sh.total_paise > 0;
+    if (canShowPayment && m.upi_deep_link && m.upi_deep_link.startsWith("upi://pay?")) {
       tdPay.appendChild(el("br"));
       tdPay.appendChild(
         el("a", { href: m.upi_deep_link, className: "upi-link" }, `Pay ${fmtInr(sh.total_paise)} (UPI)`)
       );
-      if (m.is_me || state.isHost) {
-        const nextStatus = m.payment_status === "self_marked_paid" ? "requested" : "self_marked_paid";
-        const btnLabel = nextStatus === "self_marked_paid" ? "Mark Paid (Self-Reported)" : "Revert to Requested";
-        const payBtn = el("button", { className: "btn btn-ghost", type: "button", style: "display:block;margin-top:4px;padding:2px 0;" }, btnLabel);
-        payBtn.addEventListener("click", async () => {
-          try {
-            const res = await apiFetch(`/api/split/tables/${table.table_id}/payments`, {
-              method: "POST",
-              useMember: true,
-              body: { status: nextStatus, target_member_id: m.member_id },
-            });
-            showBanner(`Updated payment status to '${nextStatus}' (self-reported only; never verified).`, "ok");
-            renderTable(res.table);
-          } catch (err) {
-            showBanner(err.message, "err");
-          }
-        });
-        tdPay.appendChild(payBtn);
-      }
+    }
+    if (canShowPayment && (m.is_me || state.isHost)) {
+      const nextStatus = m.payment_status === "self_marked_paid" ? "requested" : "self_marked_paid";
+      const btnLabel = nextStatus === "self_marked_paid" ? "Mark Paid (Self-Reported)" : "Revert to Requested";
+      const payBtn = el("button", { className: "btn btn-ghost", type: "button", style: "display:block;margin-top:4px;padding:2px 0;" }, btnLabel);
+      payBtn.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(`/api/split/tables/${table.table_id}/payments`, {
+            method: "POST",
+            useMember: true,
+            body: { status: nextStatus, target_member_id: m.member_id },
+          });
+          showBanner(`Updated payment status to '${nextStatus}' (self-reported only; never verified).`, "ok");
+          renderTable(res.table);
+        } catch (err) {
+          showBanner(err.message, "err");
+        }
+      });
+      tdPay.appendChild(payBtn);
     }
     tr.appendChild(tdPay);
     tbody.appendChild(tr);
@@ -391,14 +472,19 @@ async function loadMenu(restaurantId = "") {
   if (!data.restaurant && data.restaurants) {
     restWrap.classList.remove("hidden");
     const sel = document.getElementById("dishRestSelect");
+    const prevRid = sel.value;
     clearNode(sel);
     for (const r of data.restaurants) {
       sel.appendChild(el("option", { value: r.id }, `${r.name} (${r.city})${r.is_open_now ? "" : " [CLOSED]"}`));
+    }
+    if (prevRid && data.restaurants.some((r) => r.id === prevRid)) {
+      sel.value = prevRid;
     }
     list.appendChild(el("p", { className: "small" }, "Pick a restaurant above to browse dishes."));
     return;
   }
 
+  const isClosed = state.lastTable && ["PLACED", "CANCELLED", "EXPIRED"].includes(state.lastTable.status);
   restWrap.classList.add("hidden");
   for (const d of data.dishes || []) {
     const card = el("div", { className: `card-item${d.safe_for_me ? "" : " unsafe"}` });
@@ -418,7 +504,16 @@ async function loadMenu(restaurantId = "") {
     if (!d.safe_for_me) {
       card.appendChild(el("div", { className: "meta", style: "color:var(--danger);" }, `Blocked: ${d.safety_reasons.join("; ")}`));
     } else {
-      const addBtn = el("button", { className: "btn btn-secondary", type: "button", style: "margin-top:6px;padding:5px 10px;font-size:12px;" }, "Add to Table");
+      const addBtn = el(
+        "button",
+        {
+          className: "btn btn-secondary",
+          type: "button",
+          disabled: Boolean(isClosed),
+          style: "margin-top:6px;padding:5px 10px;font-size:12px;",
+        },
+        "Add to Table"
+      );
       addBtn.addEventListener("click", async () => {
         const isShared = document.getElementById("sharedToggle").checked;
         let sharers = null;
@@ -434,6 +529,7 @@ async function loadMenu(restaurantId = "") {
               quantity: 1,
               is_shared: isShared,
               sharer_member_ids: sharers,
+              expected_version: state.lastTable ? state.lastTable.version : null,
             },
           });
           showBanner(`Added ${d.name}. All approvals cleared for the new version.`, "ok");
@@ -441,6 +537,7 @@ async function loadMenu(restaurantId = "") {
           await loadMenu();
         } catch (err) {
           showBanner(err.message, "err");
+          if (err.status === 409) await refreshTable();
         }
       });
       card.appendChild(addBtn);
@@ -461,6 +558,12 @@ async function refreshTable() {
 }
 
 function wireEvents() {
+  for (const id of ["hostCity", "hostDiet", "hostAllergens"]) {
+    document.getElementById(id).addEventListener("change", () => {
+      state.hostProfileKey = "__dirty__";
+    });
+  }
+
   document.getElementById("hostStartBtn").addEventListener("click", async () => {
     try {
       await ensureHostSession();
@@ -473,12 +576,13 @@ function wireEvents() {
     e.preventDefault();
     try {
       await ensureHostSession();
+      const nickRaw = document.getElementById("hostNickname").value.trim();
       const res = await apiFetch("/api/split/tables", {
         method: "POST",
         useBearer: true,
         body: {
           title: document.getElementById("tableTitle").value,
-          nickname: document.getElementById("hostNickname").value,
+          nickname: nickRaw || null,
           host_upi_id: document.getElementById("hostUpi").value,
           split_mode: document.getElementById("splitMode").value,
           restaurant_id: document.getElementById("hostRestaurant").value || null,
@@ -489,6 +593,12 @@ function wireEvents() {
       state.memberToken = res.host_member_token;
       state.isHost = true;
       state.shareUrl = res.share_url;
+      state.confirmationId = "";
+      state.requiresSecondConfirmation = false;
+      state.excludedWarningText = "";
+      state.uncheckableAllergens = [];
+      state.knownSharerIds = new Set();
+      state.checkedSharerIds = new Set();
       showBanner("Table created! Share the link with Phone B.", "ok");
       renderTable(res.table);
       await loadMenu();
@@ -513,14 +623,15 @@ function wireEvents() {
       state.memberToken = res.member_token;
       state.isHost = false;
       state.shareUrl = "";
+      state.confirmationId = "";
+      state.requiresSecondConfirmation = false;
+      state.knownSharerIds = new Set();
+      state.checkedSharerIds = new Set();
       const excluded = res.unsafe_shared_items_excluded || [];
-      const warnBox = document.getElementById("excludedWarning");
-      if (excluded.length) {
-        warnBox.classList.remove("hidden");
-        warnBox.textContent = `Excluded from unsafe shared dish(es): ${excluded.map((x) => `${x.dish_name} (${x.reasons.join(", ")})`).join(" | ")}`;
-      } else {
-        warnBox.classList.add("hidden");
-      }
+      state.excludedWarningText = excluded.length
+        ? `Excluded from unsafe shared dish(es): ${excluded.map((x) => `${x.dish_name} (${x.reasons.join(", ")})`).join(" | ")}`
+        : "";
+      state.uncheckableAllergens = res.uncheckable_allergens || [];
       showBanner(`Joined as '${res.nickname}'${res.nickname_sanitized ? " (nickname sanitized)" : ""}.`, "ok");
       renderTable(res.table);
       await loadMenu();
@@ -535,7 +646,12 @@ function wireEvents() {
 
   document.getElementById("loadMenuBtn").addEventListener("click", async () => {
     const rid = document.getElementById("dishRestSelect").value;
-    if (rid) await loadMenu(rid);
+    if (!rid) return;
+    try {
+      await loadMenu(rid);
+    } catch (err) {
+      showBanner(err.message, "err");
+    }
   });
 
   document.getElementById("refreshBtn").addEventListener("click", refreshTable);
@@ -635,6 +751,7 @@ function wireEvents() {
       showBanner(`Group order placed! Order ID: ${res.order.order_id}`, "ok");
     } catch (err) {
       showBanner(err.message, "err");
+      if (err.status === 409) await refreshTable();
     }
   }
 

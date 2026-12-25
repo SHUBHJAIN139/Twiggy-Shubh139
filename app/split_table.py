@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import sqlite3
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -34,6 +35,7 @@ PaymentStatus = Literal["requested", "self_marked_paid"]
 
 VALID_SPLIT_MODES: frozenset[str] = frozenset({"equal", "per_item", "veg_nonveg"})
 VALID_PAYMENT_STATUSES: frozenset[str] = frozenset({"requested", "self_marked_paid"})
+VALID_DIETS: frozenset[str] = frozenset({"veg", "jain", "eggetarian", "nonveg"})
 
 TAX_RATE_LABEL = "synthetic 5% GST"
 DELIVERY_FEE_PAISE = 3000  # ₹30.00 flat
@@ -44,6 +46,7 @@ MAX_TABLE_TTL_SECONDS = 86400
 
 _UPI_RE = re.compile(r"^[A-Za-z0-9.\-_]{2,64}@[A-Za-z0-9.\-_]{2,64}$")
 _SCRIPT_STYLE_RE = re.compile(r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", re.I | re.S)
+_UNCLOSED_SCRIPT_STYLE_RE = re.compile(r"<\s*(script|style)\b[^>]*>.*$", re.I | re.S)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _MULTI_WS_RE = re.compile(r"\s+")
@@ -79,13 +82,29 @@ def _parse_dt(iso_text: str) -> datetime:
     return dt
 
 
+def _strip_format_and_control(raw: str) -> str:
+    """Drop Unicode format chars (Cf: ZWSP/BiDi/BOM) so obfuscated keywords rejoin, and replace control chars."""
+    out: list[str] = []
+    for ch in raw:
+        cat = unicodedata.category(ch)
+        if cat == "Cf":
+            continue
+        if cat in ("Cc", "Cs", "Co") or ch == "\x7f":
+            out.append(" ")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def sanitize_nickname(raw: str) -> tuple[str, bool]:
-    """Strip scripts, HTML tags, control chars, and prompt-injection phrases; cap at 40 chars.
+    """Strip Unicode format/control chars, scripts, HTML tags, and prompt-injection phrases; cap at 40 chars.
 
     Returns `(cleaned_nickname, was_sanitized)`. Raises SplitTableError(400) if blank after cleaning.
     """
     original = raw
-    text = _SCRIPT_STYLE_RE.sub(" ", raw)
+    text = _strip_format_and_control(raw)
+    text = _SCRIPT_STYLE_RE.sub(" ", text)
+    text = _UNCLOSED_SCRIPT_STYLE_RE.sub(" ", text)
     text = _HTML_TAG_RE.sub(" ", text)
     text = text.replace("<", " ").replace(">", " ")
     text = _CTRL_CHARS_RE.sub(" ", text)
@@ -103,6 +122,30 @@ def sanitize_nickname(raw: str) -> tuple[str, bool]:
         )
     was_sanitized = had_inj or (text != original.strip())
     return text, was_sanitized
+
+
+def sanitize_address(raw: str) -> str:
+    """Strip Unicode format/control chars, scripts, and HTML tags from a delivery address."""
+    text = _strip_format_and_control(raw)
+    text = _SCRIPT_STYLE_RE.sub(" ", text)
+    text = _UNCLOSED_SCRIPT_STYLE_RE.sub(" ", text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    text = text.replace("<", " ").replace(">", " ")
+    text = _CTRL_CHARS_RE.sub(" ", text)
+    text = _MULTI_WS_RE.sub(" ", text).strip()
+    if not text:
+        raise SplitTableError(400, "INVALID_ADDRESS", "Delivery address must not be blank.")
+    return text[:240].strip()
+
+
+def validate_diet(raw_diet: str) -> DietType:
+    if not isinstance(raw_diet, str) or raw_diet not in VALID_DIETS:
+        raise SplitTableError(
+            400,
+            "INVALID_DIET",
+            "diet must be one of: veg, jain, eggetarian, nonveg.",
+        )
+    return raw_diet  # type: ignore[return-value]
 
 
 def validate_upi_id(raw_upi: str) -> str:
@@ -177,8 +220,9 @@ def build_upi_deep_link(host_upi_id: str, amount_paise: int, table_id: str) -> s
     """Build a UPI payment deep link (always self-reported / requested, never verified)."""
     if amount_paise <= 0:
         return None
-    amount_str = f"{amount_paise / 100:.2f}"
-    pa = quote_plus(host_upi_id)
+    upi = validate_upi_id(host_upi_id)
+    amount_str = f"{amount_paise // 100}.{amount_paise % 100:02d}"
+    pa = quote_plus(upi)
     tn = quote_plus(f"Twiggy Split {table_id}")
     return f"upi://pay?pa={pa}&pn=Twiggy+Split+Table&am={amount_str}&cu=INR&tn={tn}"
 
@@ -319,12 +363,16 @@ def compute_split_breakdown(
             "approval_required": approval_required,
         }
 
-    # Mathematical invariants (never violated).
+    # Mathematical invariants (never violated; enforced even under python -O).
     if active_ids:
-        assert sum(member_sub.values()) == subtotal_paise, "Subtotal split invariant failed"
-        assert sum(member_gst.values()) == gst_paise, "GST split invariant failed"
-        assert sum(member_del.values()) == delivery_fee_paise, "Delivery fee split invariant failed"
-        assert sum(member_tot.values()) == grand_total_paise, "Grand total split invariant failed"
+        if sum(member_sub.values()) != subtotal_paise:
+            raise ValueError("Subtotal split invariant failed")
+        if sum(member_gst.values()) != gst_paise:
+            raise ValueError("GST split invariant failed")
+        if sum(member_del.values()) != delivery_fee_paise:
+            raise ValueError("Delivery fee split invariant failed")
+        if sum(member_tot.values()) != grand_total_paise:
+            raise ValueError("Grand total split invariant failed")
 
     return {
         "subtotal_paise": subtotal_paise,
@@ -423,6 +471,12 @@ class SplitTableService:
     def _check_expected_version(self, table_row: sqlite3.Row, expected_version: int | None) -> None:
         if expected_version is None:
             return
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
+            raise SplitTableError(
+                400,
+                "INVALID_VERSION",
+                "expected_version must be a positive integer.",
+            )
         current = int(table_row["version"])
         if expected_version != current:
             raise SplitTableError(
@@ -477,7 +531,7 @@ class SplitTableService:
             (new_version, new_status, now_utc.isoformat(), table_id),
         )
         conn.execute(
-            "UPDATE split_members SET approved_version = NULL WHERE table_id = ? AND left_at IS NULL",
+            "UPDATE split_members SET approved_version = NULL, payment_status = 'requested' WHERE table_id = ? AND left_at IS NULL",
             (table_id,),
         )
         return new_version
@@ -597,6 +651,7 @@ class SplitTableService:
         member_views: list[dict[str, Any]] = []
         missing_approvals: list[dict[str, str]] = []
         payment_requests: list[dict[str, Any]] = []
+        show_upi = include_private and effective_status not in {"EXPIRED", "CANCELLED"}
 
         for m in active_members:
             mid = m["member_id"]
@@ -606,7 +661,7 @@ class SplitTableService:
                 missing_approvals.append({"member_id": mid, "nickname": m["nickname"]})
             upi_link = (
                 build_upi_deep_link(host_upi_id, int(share["total_paise"]), table_id)
-                if include_private
+                if show_upi
                 else None
             )
             member_view: dict[str, Any] = {
@@ -637,7 +692,7 @@ class SplitTableService:
                 "joined_at": m["joined_at"],
             }
             member_views.append(member_view)
-            if include_private and int(share["total_paise"]) > 0:
+            if show_upi and int(share["total_paise"]) > 0:
                 payment_requests.append(
                     {
                         "member_id": mid,
@@ -662,14 +717,14 @@ class SplitTableService:
             "status": effective_status,
             "version": version,
             "delivery_address": str(table_row["delivery_address"]) if include_private else None,
-            "host_upi_id": host_upi_id if include_private else None,
+            "host_upi_id": host_upi_id if show_upi else None,
             "is_read_only": not include_private,
             "requires_second_confirmation": grand_total_paise > HIGH_VALUE_THRESHOLD_PAISE,
             "all_required_approved": all_required_approved,
             "missing_approvals": missing_approvals,
             "pending_confirmation_id": table_row["pending_confirmation_id"] if include_private else None,
             "preview_expires_at": table_row["preview_expires_at"] if include_private else None,
-            "placed_order_id": table_row["placed_order_id"],
+            "placed_order_id": table_row["placed_order_id"] if include_private else None,
             "created_at": str(table_row["created_at"]),
             "expires_at": str(table_row["expires_at"]),
             "updated_at": str(table_row["updated_at"]),
@@ -771,7 +826,8 @@ class SplitTableService:
         mode = validate_split_mode(split_mode)
         upi_id = validate_upi_id(host_upi_id)
         clean_title, _ = sanitize_nickname(title)
-        host_nick, nick_sanitized = sanitize_nickname(nickname or host_user.display_name or "Host")
+        raw_nick = (host_user.display_name or "Host") if nickname is None else nickname
+        host_nick, nick_sanitized = sanitize_nickname(raw_nick)
         if ttl_seconds < 60 or ttl_seconds > MAX_TABLE_TTL_SECONDS:
             raise SplitTableError(
                 400,
@@ -779,9 +835,8 @@ class SplitTableService:
                 f"ttl_seconds must be between 60 and {MAX_TABLE_TTL_SECONDS}.",
             )
 
-        address = (delivery_address or host_user.address or "City Center").strip()
-        if not address:
-            raise SplitTableError(400, "INVALID_ADDRESS", "Delivery address must not be blank.")
+        raw_addr = (delivery_address if delivery_address is not None else (host_user.address or "City Center"))
+        address = sanitize_address(raw_addr)
 
         now_utc = self.clock()
         expires_at = now_utc + timedelta(seconds=ttl_seconds)
@@ -881,8 +936,8 @@ class SplitTableService:
             viewer_member_id: str | None = None
             include_private = False
 
-            if member_token:
-                mem = self._authenticate_member(conn, table_id, member_token, require_active=False)
+            if member_token is not None:
+                mem = self._authenticate_member(conn, table_id, member_token, require_active=True)
                 viewer_member_id = str(mem["member_id"])
                 include_private = True
             elif host_user and str(table_row["host_user_id"]) == host_user.user_id:
@@ -912,6 +967,38 @@ class SplitTableService:
                 include_private=include_private,
             )
 
+    def reissue_host_member_token(self, table_id: str, host_user: UserProfile) -> dict[str, Any]:
+        """Rotate and reissue a fresh member token for the host (authenticated via host Bearer token)."""
+        now_utc = self.clock()
+        new_token = f"mt_{secrets.token_urlsafe(24)}"
+        with self.db.transaction() as conn:
+            table_row = self._get_table_row(conn, table_id)
+            if str(table_row["host_user_id"]) != host_user.user_id:
+                raise SplitTableError(
+                    403,
+                    "HOST_REQUIRED",
+                    "Only the table host can reissue the host member token.",
+                )
+            host_row = conn.execute(
+                "SELECT member_id FROM split_members WHERE table_id = ? AND is_host = 1 AND left_at IS NULL",
+                (table_id,),
+            ).fetchone()
+            if host_row is None:
+                raise SplitTableError(404, "HOST_NOT_FOUND", "Active host member record not found.")
+            host_member_id = str(host_row["member_id"])
+            conn.execute(
+                "UPDATE split_members SET member_token_hash = ? WHERE member_id = ?",
+                (_hash_token(new_token), host_member_id),
+            )
+            view = self._build_table_view(
+                conn, table_row, now_utc, viewer_member_id=host_member_id, include_private=True
+            )
+        return {
+            "host_member_id": host_member_id,
+            "host_member_token": new_token,
+            "table": view,
+        }
+
     def get_table_menu(
         self,
         table_id: str,
@@ -924,15 +1011,24 @@ class SplitTableService:
         now_utc = self.clock()
         with self.db.read() as conn:
             table_row = self._get_table_row(conn, table_id)
+            self._check_not_expired(table_row, now_utc)
+            if str(table_row["status"]) == "CANCELLED":
+                raise SplitTableError(409, "TABLE_CLOSED", "Cannot browse menu for a cancelled table.")
             member_diet: DietType = "nonveg"
             member_allergens: list[str] = []
-            if member_token:
+            if member_token is not None:
                 mem = self._authenticate_member(conn, table_id, member_token, require_active=True)
                 member_diet = mem["diet"]
                 member_allergens = json.loads(mem["allergens_json"])
             elif host_user and str(table_row["host_user_id"]) == host_user.user_id:
-                member_diet = host_user.diet
-                member_allergens = host_user.allergens
+                host_row = conn.execute(
+                    "SELECT diet, allergens_json FROM split_members WHERE table_id = ? AND is_host = 1 AND left_at IS NULL",
+                    (table_id,),
+                ).fetchone()
+                if host_row is None:
+                    raise SplitTableError(404, "HOST_NOT_FOUND", "Active host member record not found.")
+                member_diet = host_row["diet"]
+                member_allergens = json.loads(host_row["allergens_json"])
             else:
                 raise SplitTableError(401, "AUTH_REQUIRED", "Provide X-Member-Token or host Bearer token.")
 
@@ -1016,6 +1112,7 @@ class SplitTableService:
         if not share_token or not share_token.strip():
             raise SplitTableError(404, "TABLE_NOT_FOUND", "Invalid share token.")
         clean_nick, nick_sanitized = sanitize_nickname(nickname)
+        validated_diet = validate_diet(diet)
         parsed = normalize_allergens(allergens or [])
         stored_allergens = sorted(set(parsed.canonical) | set(parsed.unknown))
 
@@ -1046,7 +1143,7 @@ class SplitTableService:
                     table_id,
                     _hash_token(member_token),
                     clean_nick,
-                    diet,
+                    validated_diet,
                     json.dumps(stored_allergens),
                     now_utc.isoformat(),
                 ),
@@ -1066,7 +1163,7 @@ class SplitTableService:
 
             unsafe_shared_items_excluded: list[dict[str, Any]] = []
             for srow in shared_rows:
-                violations = _dish_safety_violation(srow, diet, stored_allergens)
+                violations = _dish_safety_violation(srow, validated_diet, stored_allergens)
                 if violations:
                     unsafe_shared_items_excluded.append(
                         {
@@ -1167,8 +1264,14 @@ class SplitTableService:
                         "INVALID_SHARERS",
                         f"Unknown or inactive sharer member_id(s): {', '.join(missing)}.",
                     )
+                if not bool(actor["is_host"]) and not (len(chosen) >= 2 or actor_id in chosen):
+                    raise SplitTableError(
+                        403,
+                        "FORBIDDEN",
+                        "Guests cannot assign a shared dish solely to another member.",
+                    )
             else:
-                if sharer_member_ids:
+                if sharer_member_ids is not None:
                     chosen = sorted(set(sharer_member_ids))
                     if len(chosen) != 1 or chosen[0] not in active_members:
                         raise SplitTableError(
@@ -1328,27 +1431,26 @@ class SplitTableService:
             cur_diet: DietType = actor["diet"]
             cur_allergens: list[str] = json.loads(actor["allergens_json"])
 
-            new_diet: DietType = diet if diet is not None else cur_diet
+            new_diet: DietType = validate_diet(diet) if diet is not None else cur_diet
             if allergens is not None:
                 parsed = normalize_allergens(allergens)
                 new_allergens = sorted(set(parsed.canonical) | set(parsed.unknown))
             else:
                 new_allergens = cur_allergens
 
-            # Enforce safety monotonicity for non-host guests (may tighten, never silently loosen).
-            if int(actor["is_host"]) != 1:
-                if DIET_RANK[new_diet] < DIET_RANK[cur_diet]:
-                    raise SplitTableError(
-                        403,
-                        "DIET_LOCKED",
-                        f"Guests can only tighten diet safety, not loosen from '{cur_diet}' to '{new_diet}'.",
-                    )
-                if not set(cur_allergens).issubset(set(new_allergens)):
-                    raise SplitTableError(
-                        403,
-                        "ALLERGEN_LOCKED",
-                        "Guests can add allergens to tighten safety, not remove existing allergens.",
-                    )
+            # Enforce safety monotonicity for ALL members including host (may tighten, never silently loosen).
+            if DIET_RANK[new_diet] < DIET_RANK[cur_diet]:
+                raise SplitTableError(
+                    403,
+                    "DIET_LOCKED",
+                    f"Members can only tighten diet safety, not loosen from '{cur_diet}' to '{new_diet}'.",
+                )
+            if not set(cur_allergens).issubset(set(new_allergens)):
+                raise SplitTableError(
+                    403,
+                    "ALLERGEN_LOCKED",
+                    "Members can add allergens to tighten safety, not remove existing allergens.",
+                )
 
             # Check existing items that include this member
             item_rows = conn.execute(
@@ -1497,10 +1599,15 @@ class SplitTableService:
                     pending_confirmation_id = NULL,
                     preview_state_hash = NULL,
                     preview_expires_at = NULL,
+                    requires_second_confirmation = 0,
                     updated_at = ?
                 WHERE table_id = ?
                 """,
                 (now_utc.isoformat(), table_id),
+            )
+            conn.execute(
+                "UPDATE split_members SET approved_version = NULL WHERE table_id = ?",
+                (table_id,),
             )
             updated_row = self._get_table_row(conn, table_id)
             view = self._build_table_view(
@@ -1541,16 +1648,27 @@ class SplitTableService:
         status: str,
         target_member_id: str | None = None,
     ) -> dict[str, Any]:
-        cleaned = status.strip().lower()
-        if cleaned not in VALID_PAYMENT_STATUSES:
+        if not isinstance(status, str) or status not in VALID_PAYMENT_STATUSES:
             raise SplitTableError(
                 400,
                 "INVALID_PAYMENT_STATUS",
                 "Payment status must be 'requested' or 'self_marked_paid'. Automatic 'verified' status is forbidden.",
             )
+        cleaned = status
         now_utc = self.clock()
         with self.db.transaction() as conn:
-            self._get_table_row(conn, table_id)
+            table_row = self._get_table_row(conn, table_id)
+            raw_status = str(table_row["status"])
+            effective_status = (
+                "EXPIRED"
+                if raw_status in {"OPEN", "PREVIEWED"} and now_utc >= _parse_dt(str(table_row["expires_at"]))
+                else raw_status
+            )
+            if effective_status == "CANCELLED":
+                raise SplitTableError(409, "TABLE_CLOSED", "Cannot update payment status on a cancelled table.")
+            if effective_status == "EXPIRED":
+                raise SplitTableError(409, "TABLE_EXPIRED", "Cannot update payment status on an expired table.")
+
             actor = self._authenticate_member(conn, table_id, member_token, require_active=True)
             actor_id = str(actor["member_id"])
 
@@ -1567,6 +1685,15 @@ class SplitTableService:
             ).fetchone()
             if target is None:
                 raise SplitTableError(404, "MEMBER_NOT_FOUND", "Target active member not found.")
+
+            active_members = self._load_active_members(conn, table_id)
+            enriched_items = self._load_enriched_items(conn, table_id)
+            breakdown = compute_split_breakdown(table_row["split_mode"], active_members, enriched_items)
+            if int(breakdown["grand_total_paise"]) <= 0:
+                raise SplitTableError(409, "EMPTY_TABLE", "Cannot update payment status on an empty table.")
+            target_share = breakdown["shares_by_member"].get(target_id)
+            if target_share is None or int(target_share["total_paise"]) <= 0:
+                raise SplitTableError(409, "ZERO_SHARE", "Cannot mark payment for a member with a ₹0 share.")
 
             conn.execute(
                 "UPDATE split_members SET payment_status = ? WHERE member_id = ?",
@@ -1596,6 +1723,8 @@ class SplitTableService:
         address: str | None = None,
     ) -> dict[str, Any]:
         now_utc = self.clock()
+        pending_error: SplitTableError | None = None
+        result_payload: dict[str, Any] | None = None
         with self.db.transaction() as conn:
             table_row = self._get_table_row(conn, table_id)
             self._check_open_for_edit(table_row, now_utc)
@@ -1630,89 +1759,113 @@ class SplitTableService:
                 )
 
             if address is not None:
-                cleaned_addr = address.strip()
-                if not cleaned_addr:
-                    raise SplitTableError(400, "INVALID_ADDRESS", "Delivery address must not be blank.")
-                conn.execute(
-                    "UPDATE split_tables SET delivery_address = ? WHERE table_id = ?",
-                    (cleaned_addr, table_id),
-                )
+                cleaned_addr = sanitize_address(address)
+                if cleaned_addr != str(table_row["delivery_address"]).strip():
+                    conn.execute(
+                        "UPDATE split_tables SET delivery_address = ? WHERE table_id = ?",
+                        (cleaned_addr, table_id),
+                    )
+                    new_version = self._bump_version_and_invalidate(conn, table_id, now_utc)
+                    active_members = self._load_active_members(conn, table_id)
+                    split_mode: SplitMode = table_row["split_mode"]
+                    breakdown = compute_split_breakdown(split_mode, active_members, items)
+                    missing = [
+                        {"member_id": m["member_id"], "nickname": m["nickname"]}
+                        for m in active_members
+                        if breakdown["shares_by_member"][m["member_id"]]["approval_required"]
+                    ]
+                    names = ", ".join(x["nickname"] for x in missing)
+                    pending_error = SplitTableError(
+                        409,
+                        "APPROVALS_REQUIRED",
+                        f"Delivery address changed. Waiting for approval on version {new_version} from: {names}.",
+                        details={
+                            "version": new_version,
+                            "address_changed": True,
+                            "missing_approvals": missing,
+                        },
+                    )
+
+            if pending_error is None:
                 table_row = self._get_table_row(conn, table_id)
+                active_members = self._load_active_members(conn, table_id)
+                split_mode = table_row["split_mode"]
+                breakdown = compute_split_breakdown(split_mode, active_members, items)
+                version = int(table_row["version"])
 
-            active_members = self._load_active_members(conn, table_id)
-            split_mode: SplitMode = table_row["split_mode"]
-            breakdown = compute_split_breakdown(split_mode, active_members, items)
-            version = int(table_row["version"])
+                missing = [
+                    {"member_id": m["member_id"], "nickname": m["nickname"]}
+                    for m in active_members
+                    if breakdown["shares_by_member"][m["member_id"]]["approval_required"]
+                    and m["approved_version"] != version
+                ]
+                if missing:
+                    names = ", ".join(x["nickname"] for x in missing)
+                    raise SplitTableError(
+                        409,
+                        "APPROVALS_REQUIRED",
+                        f"Waiting for approval on version {version} from: {names}.",
+                        details={"version": version, "missing_approvals": missing},
+                    )
 
-            missing = [
-                {"member_id": m["member_id"], "nickname": m["nickname"]}
-                for m in active_members
-                if breakdown["shares_by_member"][m["member_id"]]["approval_required"]
-                and m["approved_version"] != version
-            ]
-            if missing:
-                names = ", ".join(x["nickname"] for x in missing)
-                raise SplitTableError(
-                    409,
-                    "APPROVALS_REQUIRED",
-                    f"Waiting for approval on version {version} from: {names}.",
-                    details={"version": version, "missing_approvals": missing},
+                confirmation_id = f"scnf_{secrets.token_urlsafe(18)}"
+                expires_at = now_utc + timedelta(seconds=self.settings.confirmation_ttl_seconds)
+                state_hash = _compute_preview_state_hash(table_row, items, active_members, breakdown)
+                grand_total = int(breakdown["grand_total_paise"])
+                req_second = grand_total > HIGH_VALUE_THRESHOLD_PAISE
+
+                conn.execute(
+                    """
+                    UPDATE split_tables
+                    SET status = 'PREVIEWED',
+                        pending_confirmation_id = ?,
+                        preview_state_hash = ?,
+                        preview_expires_at = ?,
+                        requires_second_confirmation = ?,
+                        updated_at = ?
+                    WHERE table_id = ?
+                    """,
+                    (
+                        confirmation_id,
+                        state_hash,
+                        expires_at.isoformat(),
+                        1 if req_second else 0,
+                        now_utc.isoformat(),
+                        table_id,
+                    ),
                 )
 
-            confirmation_id = f"scnf_{secrets.token_urlsafe(18)}"
-            expires_at = now_utc + timedelta(seconds=self.settings.confirmation_ttl_seconds)
-            state_hash = _compute_preview_state_hash(table_row, items, active_members, breakdown)
-            grand_total = int(breakdown["grand_total_paise"])
-            req_second = grand_total > HIGH_VALUE_THRESHOLD_PAISE
+                max_prep = max(int(it["prep_minutes"]) for it in items)
+                eta_minutes = estimate_eta_minutes(
+                    prep_minutes=max_prep,
+                    rest_lat=float(rest["lat"]),
+                    rest_lng=float(rest["lng"]),
+                    city=str(rest["city"]),
+                )
+                updated_row = self._get_table_row(conn, table_id)
+                view = self._build_table_view(
+                    conn, updated_row, now_utc, viewer_member_id=actor_id, include_private=True
+                )
+                second_reasons = (
+                    [f"Group order total ({format_inr(grand_total)}) exceeds the ₹2,000 high-value safety threshold."]
+                    if req_second
+                    else []
+                )
+                result_payload = {
+                    "confirmation_id": confirmation_id,
+                    "version": version,
+                    "expires_at": expires_at.isoformat(),
+                    "eta_minutes": eta_minutes,
+                    "eta_is_estimate": True,
+                    "requires_second_confirmation": req_second,
+                    "second_confirmation_reasons": second_reasons,
+                    "table": view,
+                }
 
-            conn.execute(
-                """
-                UPDATE split_tables
-                SET status = 'PREVIEWED',
-                    pending_confirmation_id = ?,
-                    preview_state_hash = ?,
-                    preview_expires_at = ?,
-                    requires_second_confirmation = ?,
-                    updated_at = ?
-                WHERE table_id = ?
-                """,
-                (
-                    confirmation_id,
-                    state_hash,
-                    expires_at.isoformat(),
-                    1 if req_second else 0,
-                    now_utc.isoformat(),
-                    table_id,
-                ),
-            )
-
-            max_prep = max(int(it["prep_minutes"]) for it in items)
-            eta_minutes = estimate_eta_minutes(
-                prep_minutes=max_prep,
-                rest_lat=float(rest["lat"]),
-                rest_lng=float(rest["lng"]),
-                city=str(rest["city"]),
-            )
-            updated_row = self._get_table_row(conn, table_id)
-            view = self._build_table_view(
-                conn, updated_row, now_utc, viewer_member_id=actor_id, include_private=True
-            )
-
-        second_reasons = (
-            [f"Group order total ({format_inr(grand_total)}) exceeds the ₹2,000 high-value safety threshold."]
-            if req_second
-            else []
-        )
-        return {
-            "confirmation_id": confirmation_id,
-            "version": version,
-            "expires_at": expires_at.isoformat(),
-            "eta_minutes": eta_minutes,
-            "eta_is_estimate": True,
-            "requires_second_confirmation": req_second,
-            "second_confirmation_reasons": second_reasons,
-            "table": view,
-        }
+        if pending_error is not None:
+            raise pending_error
+        assert result_payload is not None
+        return result_payload
 
     def place_table_order(
         self,
@@ -1743,17 +1896,42 @@ class SplitTableService:
                 view = self._build_table_view(
                     conn, table_row, now_utc, viewer_member_id=actor_id, include_private=True
                 )
+                replay_subtotal = int(order_row["subtotal_paise"]) if order_row else int(view["totals"]["subtotal_paise"])
+                replay_total = int(order_row["total_paise"]) if order_row else int(view["totals"]["grand_total_paise"])
+                replay_rest_name = view["restaurant"]["name"] if view.get("restaurant") else None
+                if replay_rest_name is None and table_row["restaurant_id"]:
+                    r_row = conn.execute(
+                        "SELECT name FROM restaurants WHERE id = ?",
+                        (table_row["restaurant_id"],),
+                    ).fetchone()
+                    replay_rest_name = str(r_row["name"]) if r_row else ""
+                replay_warning = (
+                    str(order_row["warning"])
+                    if order_row and order_row["warning"] is not None
+                    else (
+                        f"Split-Table group order ({table_id}, mode={table_row['split_mode']}). "
+                        f"Includes {TAX_RATE_LABEL} ({format_inr(view['totals']['gst_paise'])}) + "
+                        f"{DELIVERY_FEE_LABEL} ({format_inr(view['totals']['delivery_fee_paise'])})."
+                    )
+                )
                 return {
                     "idempotent_replay": True,
                     "order": {
                         "order_id": str(order_row["order_id"]) if order_row else str(table_row["placed_order_id"]),
                         "status": str(order_row["status"]) if order_row else "PLACED",
                         "restaurant_id": str(table_row["restaurant_id"]),
+                        "restaurant_name": replay_rest_name or "",
                         "delivery_address": str(table_row["delivery_address"]),
-                        "subtotal_paise": int(order_row["subtotal_paise"]) if order_row else view["totals"]["subtotal_paise"],
-                        "total_paise": int(order_row["total_paise"]) if order_row else view["totals"]["grand_total_paise"],
+                        "subtotal_paise": replay_subtotal,
+                        "subtotal_rupees": paise_to_rupees(replay_subtotal),
+                        "gst_paise": int(view["totals"]["gst_paise"]),
+                        "delivery_fee_paise": int(view["totals"]["delivery_fee_paise"]),
+                        "total_paise": replay_total,
+                        "total_rupees": paise_to_rupees(replay_total),
                         "eta_minutes": int(order_row["eta_minutes"]) if order_row else 30,
+                        "eta_is_estimate": True,
                         "placed_at": str(order_row["placed_at"]) if order_row else now_utc.isoformat(),
+                        "warning": replay_warning,
                     },
                     "payment_requests": view["payment_requests"],
                     "table": view,

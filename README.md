@@ -18,7 +18,7 @@ Safe food-ordering platform over **REST**, **remote Streamable HTTP MCP (`/mcp`)
 | Guardrails in Code (M5) | Done | Shared `app/guardrails.py` across REST, MCP, Genie & Split-Table (hardened by 3-pass overnight audit + 14 regression tests) |
 | Evals (M6) | Done (`fake-model`) | All 40 sample intents evaluated (`docs/eval-report.md`); real OpenRouter eval (`eval-openrouter.yml`) waits for merge to `main` (see `BLOCKERS.md`) |
 | Deterministic Safe-Cart Solver | Done | `app/solver.py` + `POST /api/solver` reports exact blocking constraints and safe alternatives |
-| Phase 3: Genie Split-Table (Bonus) | Done | `/split` mobile two-phone UI, `/api/split/*`, exact paise splits (`equal`, `per_item`, `veg_nonveg` + synthetic 5% GST & ₹30 fee), shared-dish safety, approvals cleared on edits, UPI deep links (`requested` / `self_marked_paid`), `PHASE3_TESTING.md` |
+| Phase 3: Genie Split-Table (Bonus) | Done | `/split` mobile two-phone UI, `/api/split/*`, exact paise splits (`equal`, `per_item`, `veg_nonveg` + synthetic 5% GST & ₹30 fee), shared-dish safety, approvals cleared on edits, UPI deep links (`requested` / `self_marked_paid`), `PHASE3_TESTING.md`; passed 3-pass Reviewer → Red-Team → Fixer audit (`POST /api/split/tables/{id}/host-token`, Unicode BiDi stripping, host monotonicity, payment reset on edits, **70/70 pytest**) |
 
 ## Quick Start (Local)
 
